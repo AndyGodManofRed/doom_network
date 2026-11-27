@@ -11,6 +11,7 @@ sudo apt install -y \
 ## compile
 ```
 cd linuxdoom-1.10/
+mkdir linux # *.o will put in this dir
 make
 ```
 
@@ -18,7 +19,7 @@ make
 
 change below path to absolute path
 ```
-export DOOMWADDIR=/......./DOOM/linuxdoom-1.10/linux
+export DOOMWADDIR=/......./DOOM/
 ```
 
 open xephyr disply window
