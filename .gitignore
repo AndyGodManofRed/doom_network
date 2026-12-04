@@ -1,2 +1,15 @@
 *~
 */linux/*
+
+# New client/server build and local runtime outputs
+/build/
+/artifacts/
+/mine/build/
+/mine/.cache/
+
+# Local credentials are not project configuration examples
+.env
+.env.*
+!.env.example
+
+note*
