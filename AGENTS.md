@@ -1,8 +1,14 @@
 # Repository collaboration instructions
 
+## user experience
+問我問題，幫我釐清
+要實作之前，解釋我的指令，一步步說明要怎麼完成
+
 ## Project context
 
 This repository contains legacy Linux DOOM 1.10 and a planned four-person, two-week client/server project. The accepted target is one room with 100 players, demonstrated by one graphical client and 99 simulated clients. Gameplay is one map, pistol only, no monsters or pickups, and all players join before the match starts.
+
+The presentation date is 2026-12-18 and the confirmed presentation length is 10 minutes. Every team member must understand their own code deeply. Plan feature freeze for 12-13, stable-build verification for 12-14, individual walkthroughs for 12-15, and rehearsals for 12-16 and 12-17. Treat 2026-12-18 as the working code/document deadline until the course publishes a different cutoff; this deadline is an engineering assumption, not a confirmed course notice.
 
 Read `mine/doc/our_doom/README.md` first. Read `01_scope_acceptance.md`, `02_architecture_interfaces.md`, and the relevant task in `05_work_breakdown.md` before implementation. Networking work must also read `03_protocol_v1.md`; engine work must read `04_doom_integration.md`. Track status and decisions in `08_decisions_tasks.md`. Legacy behavior is documented in `mine/doc/old_doom`.
 
@@ -36,6 +42,8 @@ Planning files describe future implementation. Do not treat planned APIs, comman
 - Run checks appropriate to the task. Follow `06_test_delivery.md` for integration and acceptance; avoid tests that only mirror implementation.
 - Report actual commands/results, changed interfaces, remaining gaps, and evidence. Never fabricate screenshots, benchmark numbers, connected-player counts, or reviews.
 - Update task status accurately: TODO, ACTIVE, BLOCKED, REVIEW, DONE. DONE requires task acceptance evidence, not just generated code.
+- DONE also requires the human owner to explain the main call path, data structures, OS mechanisms, resource ownership/cleanup, and an error case to another member. A passing test or AI-written summary alone is insufficient; keep REVIEW until understanding gaps are resolved.
+- Support small, explainable changes and owner learning. Follow `mine/doc/our_doom/09_code_ownership_report.md`; provide source-based walkthroughs and questions, never invent personal mastery, reviewer approval, or rehearsal evidence.
 - Do not commit build outputs, raw large dumps, personal absolute paths, credentials, or private conversation logs. Retain license notices; do not replace the WAD or add redistributed assets without clear scope and provenance.
 
 ## Communication

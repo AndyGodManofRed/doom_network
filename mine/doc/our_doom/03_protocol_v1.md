@@ -127,7 +127,7 @@ TCP_CONNECTED → HELLO → WELCOME → JOINED → READY → READY_ACK
 
 phase 值為 0 LOBBY、1 COUNTDOWN、2 RUNNING、3 STOPPING。進入COUNTDOWN還必須完成全部玩家的合法初始出生；沒有安全空間就保持LOBBY並記錄waiting_spawn原因，不能重疊強制開戰。COUNTDOWN 少一人就取消並回 LOBBY，原有 READY 保留。正式 expected=100，開發允許 2、10 等人數，不偽造測到 100。
 
-RUNNING 中玩家斷線即移除，其他人繼續；不補入新玩家、不自動重連。新一輪由重新啟動 Server 建立，不做複雜換圖與房間重置。第一版以 graceful shutdown 和 timeout 滿足可靠性，不把未實作的重連列為成果。
+RUNNING 中玩家斷線即移除，其他人繼續；目前工程預設是不補入新玩家、不自動重連，新一輪由重新啟動 Server 建立，不做複雜換圖與房間重置。第一版暫以 graceful shutdown 和 timeout 作為獨立的可靠性驗收，不把未實作的重連列為成果；老師是否要求Heartbeat必須搭配自動重連仍列在待確認清單，若確認為必須，需先更新範圍、狀態機與測試再實作。
 
 READY 只允許 JOINED／READY 狀態，重複 READY 可回 ACK；INPUT 僅在 RUNNING 接受。WELCOME 前 Header session 必須為 0，其後必須等於該連線綁定值。HELLO 不可重複。request_id 在同 session 內遞增，Client 維持請求對照表，通知不占用 request ID。
 
