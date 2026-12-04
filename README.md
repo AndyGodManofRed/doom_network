@@ -2,6 +2,8 @@
 
 目前保留原版 Linux DOOM 與本地 64-bit 相容性修改；百人 Client/Server 功能尚在規劃，還未實作。目標是在同一房間以 1 個圖形客戶端加 99 個模擬玩家，展示手槍射擊、傷害、死亡與重生。
 
+開發方式為直接修改 `linuxdoom-1.10` 的原始程式與 Makefile，沿用現有遊戲迴圈、碰撞、射擊和繪圖。必要的新 Server、IPC、協定函式庫與 loadgen 也放在同一目錄；`mine` 僅放說明與規劃文件。功能待四人分工後實作。
+
 先讀 [現有 DOOM 入門](mine/doc/old_doom/README.md)，再讀 [改寫規劃與分工](mine/doc/our_doom/README.md)。AI 或組員開始工作前請讀 [AGENTS.md](AGENTS.md) 與 [協作流程](mine/doc/our_doom/07_ai_collaboration.md)。
 
 ## 團隊功能分工

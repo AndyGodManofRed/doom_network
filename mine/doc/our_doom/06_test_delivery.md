@@ -1,0 +1,98 @@
+# 測試矩陣與交付證據
+
+## 測試層次
+
+所有測試在實作完成後執行，目前沒有百人效能結果。單機 loopback 用於自動化與除錯，至少另做一次 LAN 測試；報告分開標示，不能把 localhost 延遲當跨機網路延遲。
+
+| ID | 測試 | 通過條件 | 主責 |
+| --- | --- | --- | --- |
+| T01 | 協定黃金測資與 CRC | 固定 bytes 可跨模組一致解碼，CRC 標準測值正確 | A |
+| T02 | TCP 分片／合包／短寫 | 逐 byte、任意切分、多包合讀、EAGAIN／EINTR、部分 send 均不遺失或重複 frame | A、B |
+| T03 | 惡意格式 | 長度0／23／超上限、截斷、錯誤 CRC／version／opcode／Body、錯誤session均被有界拒絕，不崩潰 | A、B |
+| T04 | 多程序與 IPC | 6 個服務 PID，至少兩個 Worker 真正處理玩家；加入、輸入、快照通過 IPC | B |
+| T05 | 房間狀態機 | expected可設2／10／100；READY 即時 ACK；未滿不開戰，倒數離線取消 | C |
+| T06 | 100模擬玩家同步加入 | 100條獨立 TCP，同步 HELLO，100個不同 session／player；記錄實際發送窗口 | A |
+| T07 | 第101人與進行中加入 | LOBBY滿員回 ROOM_FULL；RUNNING回 MATCH_IN_PROGRESS，不影響既有玩家 | A、C |
+| T08 | 兩人射擊正確性 | 移動合法、牆擋子彈、射速限制、扣血、死亡、3秒安全重生與擊殺更新 | C |
+| T09 | 圖形與模擬互射 | 人能殺bot，bot能殺人，事件／快照／HUD一致；無本地第二次傷害 | C、D |
+| T10 | 1＋99持續負載 | 同房100 session，雙向資料持續，無崩潰與無界記憶體增長 | 全員 |
+| T11 | 慢接收端 | 一個 Client 暫停讀取，佇列受限後被隔離，其他玩家繼續 | B |
+| T12 | 心跳／半包超時 | 停止活動或只送部分Header後停止，6秒失聯／3秒frame timeout在合理排程誤差內生效 | B |
+| T13 | Worker異常結束 | 其session被Room清除，其餘Worker玩家繼續；無幽靈玩家／舊generation誤路由 | B、C |
+| T14 | SIGINT安全關閉 | 5秒內正常清理，程序回收，無 zombie／殘留FD，能重新啟動同Port | B |
+| T15 | 原引擎不同target | Server使用修改後的原模擬且無DISPLAY可運作、不連X11；原linuxxdoom可開畫面並以-connect連線，沒有另一套遊戲引擎 | C、D |
+| T16 | 同版資源與幾何 | WAD不一致被拒絕，固定map幾何摘要一致，無穿門／錯誤遮擋 | C、D |
+| T17 | 舊單機回歸 | 舊建置方式通過，原單機可啟動；已知舊問題明確註記 | C、D |
+
+CRC 只偵測傳輸／封裝錯誤，不證明對抗攻擊者。測試程序可產生故意錯誤的 CRC，但不能把測試結果描述成已完成加密或安全認證。
+
+## 壓測流程
+
+### 一百個模擬玩家
+
+1. 啟動 expected=100 的 Server，確認 Master／Worker／Room 狀態。
+2. loadgen 建立100個 pthread，各自持有自己的 Socket、decoder、request表與輸入狀態。
+3. 分別測「同時 connect」與「先連線後同步 HELLO」。兩種情境不可混為一個指標；後者最能重複量測應用請求。
+4. 使用屏障同步釋放請求；記錄每條連線的實際送出時間，目標窗口100 ms內，但以實測為準。OS 不保證100執行緒在同一奈秒執行。
+5. 全部成功加入後 READY，自動倒數開始；暖機10秒，再量測至少300秒。
+6. 每玩家35 Hz送輸入、持續讀取10 Hz快照與事件，定期PING。負載報告包含實際達成發送率，不只列目標值。
+
+### 一個畫面與九十九個模擬玩家
+
+先啟動圖形端加入並 READY，再讓99模擬玩家加入；或相反，最後一位到齊才倒數。這是遊戲展示，不要求圖形端和99執行緒真的同時呼叫 connect。
+
+模擬端從公開 SNAPSHOT 取得目標位置，用程式產生瞄準與移動；不向 Server 指定必中目標。固定seed讓結果可重現。腳本分配一部分玩家在可見交戰區，一部分移動／重生，避免全部卡在牆角而無法驗證射擊。不可給bot特殊命中或無碰撞權限。
+
+正式展示使用1＋99，共100名。若另啟100個bot再開畫面，那是101人，應被容量限制拒絕，不能繞過限制。
+
+## 指標定義
+
+| 指標 | 計算方式 |
+| --- | --- |
+| 加入成功率 | 成功WELCOME數／嘗試HELLO數；滿房拒絕另外統計 |
+| 並行數 | Server目前有效session與Room玩家數，Client自報僅供交叉檢查 |
+| INPUT ACK RTT | 同一Client monotonic收到匹配ACK時間減送出時間；是接受延遲，不是畫面或命中延遲 |
+| 吞吐量 | 量測窗口內Room接受INPUT數／秒，另列實際game消費輸入數／秒與被合併數 |
+| Snapshot接收率 | 每session每秒完整驗證通過的快照數，另列因背壓合併／丟棄 |
+| Snapshot新鮮度 | 連續收到快照的Client本地間隔、server_tick推進率；不把不同機器時間直接相減 |
+| Tick耗時 | Room每次game_tick的monotonic耗時與超過28.57 ms次數 |
+| 遊戲結果 | shots、hits、kills、respawns，並用固定場景確認傷害正確 |
+| 資源 | 每程序CPU、RSS、FD數、送包佇列峰值、IPC積壓與總bytes |
+| 圖形 | 畫面FPS、呈現玩家數、sprite上限／丟棄數與測試視角 |
+
+延遲至少列p50／p95／p99、最大值、樣本數與timeout數。失敗樣本不可悄悄從統計排除，成功延遲與錯誤率並列。精確 percentile 用原始樣本或有精度說明的histogram，不取各執行緒p95平均冒充全體p95。
+
+### 初始效能目標
+
+100人持續300秒無服務崩潰、預期外斷線或明顯記憶體線性增長。參考環境下目標INPUT成功率至少99%、p95 ACK RTT低於100 ms、Room持續35 Hz且不持續累積tic落後。這些是待驗證的工程目標，不是老師明定門檻或已達成結果。
+
+記錄CPU型號、核心、記憶體、OS、編譯器、commit、loadgen是否與Server共機、LAN連線方式與實際執行參數。若壓測端自己跑不滿，先辨識產生器瓶頸，不能只看Server空閒就宣稱高負載通過。
+
+## 預計測試命令介面
+
+下列是A與各模組要提供的命令契約，目前尚未實作，不能直接當成功結果：
+
+```bash
+make -C linuxdoom-1.10 all
+make -C linuxdoom-1.10 test
+make -C linuxdoom-1.10 test-integration
+export DOOMWADDIR="$(pwd)"
+./linuxdoom-1.10/linux/doom-server --config linuxdoom-1.10/config/lan.conf --expected-players 100
+./linuxdoom-1.10/linux/doom-loadgen --host 127.0.0.1 --port 55029 --wad ./doom1.wad --clients 100 --duration 300 --seed 1
+DISPLAY=:3 ./linuxdoom-1.10/linux/linuxxdoom -connect SERVER_IP -port 55029 -3
+./linuxdoom-1.10/linux/doom-loadgen --host SERVER_IP --port 55029 --wad ./doom1.wad --clients 99 --duration 300 --seed 1
+```
+
+以上在repo根目錄執行；Server與Client／loadgen分別在不同終端機啟動，100bot與1＋99是分開測試。直接擴充原Makefile與linuxxdoom，沒有額外doom-client或外部遊戲實作。新服務預設TCP55029，避免混淆舊UDP5029。DISPLAY=:3假設Xephyr已啟動；headless不用DISPLAY。A07可調整CLI，但需同步更新本文件、設定範例與展示腳本。
+
+## 交付與證據清單
+
+1. 根README：實名分工、環境、建置、Server／圖形／loadgen命令、已知限制。
+2. 自訂協定：版本、Header／Body、CRC測值、狀態機、錯誤、解析與timeout。
+3. 架構：程序樹、執行緒圖、IPC流向、資料擁有權及選擇理由。
+4. 執行證據：100人房間／跨Worker分布、圖形互射與死亡重生、IPC統計、CRC拒絕、斷線與SIGINT清理。
+5. 效能報告：原始CSV、統計摘要、參數與環境；可選曲線，不能只提供終端機數字截圖。
+6. 重現腳本與原Makefile：同一原始碼建置圖形／dedicated模式，分開各模式的.o避免編譯旗標污染；能在組員另一台Linux執行，腳本只清理自己啟動的PID。
+7. 原始碼與Git紀錄：共用函式庫連結證據、各人成果PR；遵守倉庫LICENSE，WAD來源與使用範圍如實說明。
+
+每次執行輸出放 `artifacts/<run-id>`，不要提交大量原始dump。挑選去除個資且尺寸適當的證據到 `mine/doc/our_doom/evidence`，報告連回對應commit、命令與結果。截圖必須來自真實執行，不以mockup代替runtime證據。
