@@ -8,6 +8,10 @@
 
 本文件是共同實作契約。變更欄位、單位、opcode 或流程前，先修改規格與黃金測資，取得受影響模組審查。第一版尚未上線前以同一 PR 同步調整所有消費者；已有可重現版本後，破壞性修改必須升版本。
 
+協定與共用編解碼的維護主責為B；A負責模擬Client用法、D負責圖形Client用法、C負責遊戲欄位語意審查。這次調整只改責任，不更動wire格式。A、D透過同一份標頭／libdnet.a開發，不修改Server內部結構，也不各自建立另一套協定。
+
+後續確認只新增本機Logging，不新增加密、room key或Authentication。Header／Body與opcode不因Logging改變；n_log的JSONL是本機輸出格式，不是網路訊息。HELLO／WELCOME仍不能稱為登入驗證，日誌不得記不存在的登入成功事件。
+
 ## Header
 
 | Offset | Bytes | 欄位 | 定義 |

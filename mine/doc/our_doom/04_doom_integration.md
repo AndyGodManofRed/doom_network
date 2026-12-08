@@ -14,10 +14,10 @@
 
 | 原始位置 | 已確認行為與改寫事項 | 主責 |
 | --- | --- | --- |
-| `doomdef.h` | `MAXPLAYERS=4`，基本 `TICRATE=35`；將新模式上限擴至 100，查清所有依賴 | C，A 審查共用上限 |
+| `doomdef.h` | `MAXPLAYERS=4`，基本 `TICRATE=35`；將新模式上限擴至100，查清所有依賴 | C，B審查wire上限、D審Client呈現 |
 | `d_main.c`／`i_main.c` | 在原啟動與迴圈加入模式分流，整理 `D_InitGameData`；圖形端沿用原入口與 `-connect`，Server薄入口呼叫共用初始化 | C；D 提出 Client hook，B 提供Server薄入口 |
 | `i_system.c`／`i_sound.c`／`s_sound.c` | headless 不可要求 X server、音效裝置或另啟聲音服務；修改原初始化條件，必要stub放同目錄 `i_headless.c` | C |
-| `i_net.c`／`d_net.c` | 直接加入TCP Client網路執行緒、輸入佇列、快照接收與 `D_ApplySnapshot`；新模式繞過舊P2P等待，保留單機路徑 | D；C 審查模擬邊界，A 提供函式庫 |
+| `i_net.c`／`d_net.c` | 直接加入TCP Client網路執行緒、輸入佇列、快照接收與 `D_ApplySnapshot`；新模式繞過舊P2P等待，保留單機路徑 | D；C審模擬邊界，B提供函式庫；A只從外部啟動 |
 | `g_game.c` | players、netcmds、一致性、demo、計分等假設；Room 直接供應指令，不跑舊網路一致性流程 | C |
 | `p_setup.c`／`p_mobj.c` | 地圖只辨識原版四個起點，deathmatch 起點最多 10；新增獨立 ID 與出生 API，不把玩家 ID 當地圖 thing type | C |
 | `p_mobj.c` | 原版以玩家編號直接位移顏色位元；100 人會污染其他 flags，需先映射到安全的四種 palette | C |
@@ -25,7 +25,7 @@
 | `p_pspr.c`／`p_inter.c` | 手槍、射速、傷害、死亡；只在 Server 生效，無限彈藥要明確避免扣成負數 | C |
 | `r_things.h`／`r_things.c` | `MAXVISSPRITES=128`，100 人加屍體／裝飾可能溢出；採有上限清理與量測後適度提高，不能宣稱全部必定可見 | D |
 | `hu_stuff.c`／`wi_stuff.c`／`d_player.h` | 四人名稱、聊天、計分版、frags 陣列；新模式用數字 ID 與精簡 HUD，停用原版聊天／結算／demo | C 處理共用資料，D 處理顯示 |
-| `Makefile` | 直接擴充原建置，將共用協定封裝 `.a`，圖形／Server使用原引擎原始碼但分開編譯物件 | A；C、D 審查各target依賴 |
+| `Makefile` | 直接擴充原建置，將共用協定封裝.a，圖形／Server使用原引擎但分開編譯物件 | B；A／C／D各交付並驗證自身target來源與依賴 |
 
 先用 `rg` 找所有 `MAXPLAYERS`，再檢查硬編碼的 `[4]`、顏色位元、玩家起點與名稱；不能只靠搜尋 MAXPLAYERS。既有網路與資料格式不作新模式相容性承諾。
 
@@ -34,7 +34,7 @@
 1. C 先讓 headless 程式不用 DISPLAY 載入 `doom1.wad` 和固定地圖，執行 35 Hz，驗證沒有音效／圖形初始化依賴。
 2. C 建立兩個玩家，在可交戰位置透過輸入命令移動與開火；驗證牆面阻擋、血量、死亡與重生。
 3. D 直接修改原 `d_net.c` 與圖形迴圈，以固定假快照驅動兩個角色，能更新座標、姿態、血量與本地相機，不啟動舊 netgame 同步。
-4. B 用簡單 IPC／假房間接通流程，A 提供真實封包；將 C 的真房間替換進來，驗證一次射擊可在 Client 顯示。
+4. B提供協定測資、共用庫（含logger）、IPC傳輸／格式與Worker／假房間接線；A用公開協定產生模擬操作，C在B04完成真Room端IPC分派與遊戲DTO轉換，D驗證射擊結果顯示。A最後以啟動器串起D的圖形程式與99名模擬玩家，不修改圖形引擎。
 5. 記錄實際改動檔案、崩潰／鏈結錯誤與每 tic 耗時。D2 未完成時停止擴大功能，先由全員決定是否需要縮減額外工程預設；不能默默改成只有終端機座標服務。
 
 ## 伺服器世界

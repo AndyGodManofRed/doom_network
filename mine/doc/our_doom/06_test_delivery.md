@@ -6,10 +6,10 @@
 
 | ID | 測試 | 通過條件 | 主責 |
 | --- | --- | --- | --- |
-| T01 | 協定黃金測資與 CRC | 固定 bytes 可跨模組一致解碼，CRC 標準測值正確 | A |
+| T01 | 協定黃金測資與 CRC | 固定bytes可跨模組一致解碼，CRC標準測值正確；A／D使用B交付的同一codec | B，A／D交叉驗證 |
 | T02 | TCP 分片／合包／短寫 | 逐 byte、任意切分、多包合讀、EAGAIN／EINTR、部分 send 均不遺失或重複 frame | A、B |
 | T03 | 惡意格式 | 長度0／23／超上限、截斷、錯誤 CRC／version／opcode／Body、錯誤session均被有界拒絕，不崩潰 | A、B |
-| T04 | 多程序與 IPC | 6 個服務 PID，至少兩個 Worker 真正處理玩家；加入、輸入、快照通過 IPC | B |
+| T04 | 多程序與 IPC | 6個服務PID，至少兩個Worker真正處理玩家；加入、輸入、快照通過IPC；B驗證傳輸／路由，C驗證B04的Room分派與遊戲DTO轉換 | B、C |
 | T05 | 房間狀態機 | expected可設2／10／100；READY 即時 ACK；未滿不開戰，倒數離線取消 | C |
 | T06 | 100模擬玩家同步加入 | 100條獨立 TCP，同步 HELLO，100個不同 session／player；記錄實際發送窗口 | A |
 | T07 | 第101人與進行中加入 | LOBBY滿員回 ROOM_FULL；RUNNING回 MATCH_IN_PROGRESS，不影響既有玩家 | A、C |
@@ -24,6 +24,11 @@
 | T16 | 同版資源與幾何 | WAD不一致被拒絕，固定map幾何摘要一致，無穿門／錯誤遮擋 | C、D |
 | T17 | 舊單機回歸 | 舊建置方式通過，原單機可啟動；已知舊問題明確註記 | C、D |
 | T18 | 個人程式碼理解 | 四人各自在實際原碼中追主流程、解釋結構與資源／異常處理、重現測試並接受另一人問答；記錄未解缺口 | 全員 |
+| T19 | Logging | 共用API、合法JSONL、欄位關聯、fork後初始化、每程序獨立檔案、100pthread安全、抽樣／溢位／輪替／寫入失敗與截止關閉；依Logging文件驗收 | B主責，共同驗證各模組接入 |
+
+測試分工：B維護common／logger／Server基礎／IPC傳輸與Worker路由測試，C維護Room端IPC接線／遊戲DTO轉換（B04）及遊戲模擬測試，D維護圖形Client／執行緒與快照測試，A維護loadgen、負載、展示啟動與清理測試。T04由B、C共同確認；T19仍由B主責，各人驗證自身Logging接入。跨模組測試共同確認，不能由負載腳本主責代替其他人理解實作。
+
+Logging測試見 [詳細規格](11_logging.md)。測試使用可控制的滿佇列／失敗sink／阻塞sink注入，不用填滿真實系統磁碟或破壞其他測試資料。只用測試暫存目錄驗證輪替，既有run證據不被測試刪除。
 
 CRC 只偵測傳輸／封裝錯誤，不證明對抗攻擊者。測試程序可產生故意錯誤的 CRC，但不能把測試結果描述成已完成加密或安全認證。
 
@@ -42,7 +47,7 @@ CRC 只偵測傳輸／封裝錯誤，不證明對抗攻擊者。測試程序可�
 
 ### 一個畫面與九十九個模擬玩家
 
-先啟動圖形端加入並 READY，再讓99模擬玩家加入；或相反，最後一位到齊才倒數。這是遊戲展示，不要求圖形端和99執行緒真的同時呼叫 connect。
+A撰寫啟動器，以D交付的CLI啟動原linuxxdoom，確認圖形端真正加入並READY，再啟動自己實作的99個模擬session；或相反，最後一位到齊才倒數。A不重寫圖形Client。這是遊戲展示，不要求圖形端和99執行緒真的同時呼叫connect。各程序啟動失敗、等待超時或SIGINT時，啟動器只清理自己的Client PID／Socket，不關閉B／C另行啟動的Server。
 
 模擬端從公開 SNAPSHOT 取得目標位置，用程式產生瞄準與移動；不向 Server 指定必中目標。固定seed讓結果可重現。腳本分配一部分玩家在可見交戰區，一部分移動／重生，避免全部卡在牆角而無法驗證射擊。不可給bot特殊命中或無碰撞權限。
 
@@ -62,6 +67,7 @@ CRC 只偵測傳輸／封裝錯誤，不證明對抗攻擊者。測試程序可�
 | 遊戲結果 | shots、hits、kills、respawns，並用固定場景確認傷害正確 |
 | 資源 | 每程序CPU、RSS、FD數、送包佇列峰值、IPC積壓與總bytes |
 | 圖形 | 畫面FPS、呈現玩家數、sprite上限／丟棄數與測試視角 |
+| Logging | level、queue容量／峰值、enqueued／written／suppressed／各級dropped、I/O降級、檔案bytes與關閉未排空數；不拿written當請求吞吐 |
 
 延遲至少列p50／p95／p99、最大值、樣本數與timeout數。失敗樣本不可悄悄從統計排除，成功延遲與錯誤率並列。精確 percentile 用原始樣本或有精度說明的histogram，不取各執行緒p95平均冒充全體p95。
 
@@ -71,9 +77,11 @@ CRC 只偵測傳輸／封裝錯誤，不證明對抗攻擊者。測試程序可�
 
 記錄CPU型號、核心、記憶體、OS、編譯器、commit、loadgen是否與Server共機、LAN連線方式與實際執行參數。若壓測端自己跑不滿，先辨識產生器瓶頸，不能只看Server空閒就宣稱高負載通過。
 
+正式100人基準採預設INFO與每秒摘要；另做短時間受限DEBUG診斷並分開記錄，必要時加一組相同負載的logging停用比較。報告明列設定及logger掉筆／I/O降級，不能只用日誌行數推估Server已處理多少請求。Logging不作Authentication／加密的替代證據。
+
 ## 預計測試命令介面
 
-下列是A與各模組要提供的命令契約，目前尚未實作，不能直接當成功結果：
+下列命令由B整合建置與Server、D提供圖形Client、A提供loadgen與啟動器；目前尚未實作，不能當成功結果：
 
 ```bash
 make -C linuxdoom-1.10 all
@@ -86,7 +94,7 @@ DISPLAY=:3 ./linuxdoom-1.10/linux/linuxxdoom -connect SERVER_IP -port 55029 -3
 ./linuxdoom-1.10/linux/doom-loadgen --host SERVER_IP --port 55029 --wad ./doom1.wad --clients 99 --duration 300 --seed 1
 ```
 
-以上在repo根目錄執行；Server與Client／loadgen分別在不同終端機啟動，100bot與1＋99是分開測試。直接擴充原Makefile與linuxxdoom，沒有額外doom-client或外部遊戲實作。新服務預設TCP55029，避免混淆舊UDP5029。DISPLAY=:3假設Xephyr已啟動；headless不用DISPLAY。A07可調整CLI，但需同步更新本文件、設定範例與展示腳本。
+以上在repo根目錄執行；Server與Client／loadgen可先分別在終端機啟動，A再將1＋99操作封裝為可重現啟動器，其CLI隨D的圖形啟動契約交付後記錄。100bot與1＋99分開測試。直接擴充原Makefile與linuxxdoom，沒有額外doom-client。TCP預設55029；DISPLAY=:3假設Xephyr已啟動。A07已移交B，CLI調整需A／D同步更新此文件與腳本。
 
 ## 交付與證據清單
 
@@ -98,5 +106,6 @@ DISPLAY=:3 ./linuxdoom-1.10/linux/linuxxdoom -connect SERVER_IP -port 55029 -3
 6. 重現腳本與原Makefile：同一原始碼建置圖形／dedicated模式，分開各模式的.o避免編譯旗標污染；能在組員另一台Linux執行，腳本只清理自己啟動的PID。
 7. 原始碼與Git紀錄：共用函式庫連結證據、各人成果PR；遵守倉庫LICENSE，WAD來源與使用範圍如實說明。
 8. 個人理解與演練紀錄：各自負責範圍、來源commit、實際函式／資料流、測試、reviewer與問答缺口。依 [導讀標準](09_code_ownership_report.md) 驗收，12月15日導讀，16與17日演練，18日進行10分鐘報告。報告時段待確認；暫以12月18日為程式／文件deadline，但這不是已確認的課程公告。
+9. Logging證據：B／C／D／A同一run的事件檔、欄位與filter設定、logger統計、跨程序關聯範例、故障與關閉測試。明確標註JSONL僅為本機日誌，不是替換網路二進位協定。
 
 每次執行輸出放 `artifacts/<run-id>`，不要提交大量原始dump。挑選去除個資且尺寸適當的證據到 `mine/doc/our_doom/evidence`，報告連回對應commit、命令與結果。截圖必須來自真實執行，不以mockup代替runtime證據。

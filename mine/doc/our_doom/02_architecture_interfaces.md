@@ -15,6 +15,8 @@ Master ─ 管理 ─ Network Worker 1 至 4
 
 Master、Worker、Room 是不同的 OS process，不是同一程序中的物件名稱。預設共有 6 個服務程序。各 Worker 以非阻塞 Socket 和 level-triggered epoll 管理多條連線；不要求 100 個程序。
 
+開發責任為B維護Master／Worker、IPC傳輸／格式／路由與共用協定／Logging；C維護Room端IPC接線（B04）、遊戲DTO轉換與原遊戲模擬；D修改原linuxxdoom的完整圖形Client；A撰寫loadgen及展示啟動器。A的啟動器只啟動D的圖形執行檔與99個模擬session，並檢查加入人數和清理自己的PID，不重寫另一套圖形Client。
+
 ## 程序與資料擁有權
 
 | 角色 | 唯一負責的狀態 | 不應負責 |
@@ -27,6 +29,10 @@ Master、Worker、Room 是不同的 OS process，不是同一程序中的物件�
 | loadgen 玩家執行緒 | 自己的 TCP FD、操作腳本、request 計時與接收 | 共用一條 Socket 冒充 99 人 |
 
 同一房間的世界只由 Room 寫入，避免 4 個 Worker 各有一份互相矛盾的世界。這個選擇以狀態一致性為主；Room 可能是效能瓶頸，須量測每 tic 耗時，而不是假設多程序就能讓同一世界線性加速。
+
+Logging另由共用n_log提供每程序最多一個背景writer執行緒與有界佇列，不新增服務程序。Server仍是預設6個程序；圖形端除主／網路執行緒外，可有logger helper；loadgen的99／100個玩家pthread也共用同一程序logger。writer只拿複製好的事件，不碰Room、DOOM物件或網路session狀態。
+
+初始fork全部完成、各程序關閉不需要的FD後，才建立自己的logger／writer；不能先開logger執行緒或檔案再fork共享。檔案歸屬、掉筆、輪替與2秒關閉預算見 [Logging設計](11_logging.md)。B維護API，A／C／D自行在業務點接入，不經公開協定新增Logging封包。
 
 ## 啟動與關閉
 
@@ -43,7 +49,7 @@ signal handler 只設旗標或寫 self-pipe，不在 handler 中做 logging、fr
 
 選用 Linux `AF_UNIX`、`SOCK_SEQPACKET` socketpair，保留訊息邊界，不建立外部可連的 IPC 檔案。IPC 與公開 TCP 是不同協定，不把私有指標或 DOOM 結構直接傳過去。
 
-B 擁有 IPC 編解碼，C 使用其 API。標頭欄位為 `type:u16, flags:u16, payload_len:u32, worker_id:u16, reserved:u16, connection_id:u32, generation:u32`，共 20 bytes；使用network byte order與明確序列化，不依 C struct padding。payload_len只計Body，最多65,536 bytes，因此每則IPC訊息含Header上限為65,556 bytes，可容納最大的完整公開frame。flags與reserved第一版必須為0。
+B擁有i_ipc.*的IPC格式／編解碼／非阻塞收送與有界佇列，以及Worker端路由；C在d_room.*使用其API完成Room端事件分派、遊戲DTO轉換與回覆／快照模板，B04主責改為C。標頭欄位為 `type:u16, flags:u16, payload_len:u32, worker_id:u16, reserved:u16, connection_id:u32, generation:u32`，共 20 bytes；使用network byte order與明確序列化，不依 C struct padding。payload_len只計Body，最多65,536 bytes，因此每則IPC訊息含Header上限為65,556 bytes，可容納最大的完整公開frame。flags與reserved第一版必須為0。
 
 `connection_id` 是 Worker 的本地連線識別，`generation` 防止 FD／slot 重用後把舊回覆送給新連線。這組路由資訊不能由 Client 指定。Room 依綁定的 worker／connection／generation 驗證 session。
 
@@ -76,11 +82,12 @@ Worker不得在Room回應前靜默合併帶request_id的INPUT，否則被丟棄�
 
 | 介面 | 提供者 | 消費者 | 契約 |
 | --- | --- | --- | --- |
-| `dnet_decoder_feed`／`dnet_decoder_next` | A | B、D、loadgen | 可接收任意 TCP 切片，輸出完整、已驗證 frame；不足時不丟資料 |
-| `dnet_encode_frame`／`dnet_crc32` | A | 全員 | 固定寬度型別、長度上限、network byte order；與協定測資一致 |
-| `dnet_sendq_*`／`dnet_now_ns` | A | B、D、loadgen | 處理部分寫入；單調時鐘；不假定一次 send 完成 |
+| `dnet_decoder_feed`／`dnet_decoder_next` | B | B、D、A的loadgen | 可接收任意 TCP 切片，輸出完整、已驗證 frame；不足時不丟資料 |
+| `dnet_encode_frame`／`dnet_crc32` | B | 全員 | 固定寬度型別、長度上限、network byte order；與協定測資一致 |
+| `dnet_sendq_*`／`dnet_now_ns` | B | B、D、A的loadgen | 處理部分寫入；單調時鐘；不假定一次 send 完成 |
+| `n_log_init`／`n_log_emit`／`n_log_get_stats`／`n_log_close` | B，新增n_log.c／n_log.h | 全員各自的程序 | 複製事件進有界佇列；writer獨立檔案、INFO摘要與受限DEBUG、掉筆統計、fork後初始化與有期限關閉 |
 | `ipc_encode`／`ipc_decode` | B | B、C | 有長度和 generation 驗證，不暴露 FD／指標 |
-| `room_on_join`／`room_on_frame`／`room_on_disconnect` | C，新增 `d_room.c` | B 的 IPC 接線 | 接收業務事件，不執行 Client Socket I/O |
+| `room_on_join`／`room_on_frame`／`room_on_disconnect` | C，新增 `d_room.c` | C的Room端IPC分派（B04） | 接收業務事件、轉換遊戲DTO並回覆；使用B的IPC API，不執行Client TCP Socket I/O |
 | `D_InitGameData` | C，修改 `d_main.c` | 原單機啟動與 Room | 共用原資源／地圖初始化，dedicated 路徑不建立圖形或音效 |
 | `P_SpawnNetPlayer`／`P_RemoveNetPlayer` | C，修改 `p_mobj.c` | Room | 沿用原角色與鏈結機制；失敗可回報，無安全出生點就等待 |
 | `G_ServerSetInput`／`G_ServerTick`／`G_BuildPlayerSnapshot` | C，修改 `g_game.c` | Room | 從原模擬整理出單 tic 呼叫點；Room 單執行緒呼叫，不另寫碰撞／射擊引擎 |
@@ -115,6 +122,8 @@ artifacts/                   執行證據，本機產生後挑選小型結果進
 
 這是目標布局，尚未建立新模組。原 `linuxdoom-1.10/Makefile` 預計增加 `server`、`client`、`loadgen`、`test`、`test-integration`、`test-load`，保留 `all` 與 `clean`。`all` 建立 `linux/linuxxdoom`、`linux/doom-server`、`linux/doom-loadgen` 和 `linux/lib/libdnet.a`。圖形端仍是修改後的原 `linuxxdoom`，不是另一套新 Client；以 `-connect` 選擇新模式，未指定時走單機。根 Makefile 若新增，只轉發到這份原 Makefile。
 
-共用的 `n_proto.c`、`n_socket.c`、`n_crc.c`、`n_log.c`、`n_time.c`、`n_hash.c` 等模組封裝成 `libdnet.a`。`n_loadgen.c` 含獨立 main，不放進函式庫。headless Server 不連結 X11；圖形端才需要 X11。WAD SHA-256使用OpenSSL libcrypto的EVP介面；A03封裝，A07記錄libssl-dev等依賴。
+共用的 `n_proto.c`、`n_socket.c`、`n_crc.c`、`n_log.c`、`n_time.c`、`n_hash.c` 等模組由B維護並封裝成 `libdnet.a`，不得包含Room遊戲邏輯或引擎全域變數。A只維護 `n_loadgen.*` 等模擬／統計程式；`n_loadgen.c` 含獨立main，不放進函式庫。headless Server不連結X11；圖形端才需要X11。WAD SHA-256使用OpenSSL libcrypto的EVP介面；任務A03、A07保留原ID但主責移交B，分別封裝與記錄依賴。
+
+原Makefile由B整合，A、C、D只提供各自target的來源清單、編譯需求與驗證命令，不在不同分支各改一套全域規則。兩端共同使用同一份函式庫，不以複製codec來追求表面上的零依賴。B先提供最小穩定版本與可重現建置，再開發Server其餘功能；開發解耦方式見 [分工邊界](10_team_boundaries.md)。
 
 同一原始檔可能以圖形／dedicated條件編譯，`.o` 必須分開放在 `linux/client` 與 `linux/server`，不可混用。`i_headless.c` 只能實作該target未連入的平台函式，不能與 `i_video.c` 等產生重複符號。Makefile須列出共用／圖形／headless／loadgen的物件集合，不把Server main或pthread負載main連進圖形程式。不能把尚未存在的命令寫成現在可執行。

@@ -8,18 +8,24 @@
 
 先讀 [現有 DOOM 入門](mine/doc/old_doom/README.md)，再讀 [改寫規劃與分工](mine/doc/our_doom/README.md)。AI 或組員開始工作前請讀 [AGENTS.md](AGENTS.md) 與 [協作流程](mine/doc/our_doom/07_ai_collaboration.md)。
 
+團隊分支採 `main → main-dev → a／b／c／d` 建立，各人使用自己的固定分支；成果以PR反向合併至main-dev，再整合發布至main。Git修改操作先由人確認，合併另須相關檢查、非作者review與主責導讀。此批規劃文件與新規則經使用者同意先提交main作為初始化共同起點；其他分支尚待確認建立，詳見協作流程。
+
 ## 團隊功能分工
 
 下列 A 至 D 是待填姓名的角色，不代表已完成貢獻。正式交付前填寫實際姓名、GitHub 帳號與成果 PR。
 
-| 角色 | 姓名與 GitHub 帳號 | 功能責任 | 成果 |
-| --- | --- | --- | --- |
-| A | 待填 | 自訂協定、共用靜態函式庫、多執行緒 loadgen 與統計 | 待實作 |
-| B | 待填 | 多程序 Server、Worker、IPC、可靠性與清理 | 待實作 |
-| C | 待填 | DOOM headless、Room、百人世界與射擊規則 | 待實作 |
-| D | 待填 | DOOM 圖形 Client、網路執行緒、快照顯示與展示 | 待實作 |
+| 角色 | 姓名與 GitHub 帳號 | 功能責任 | Logging 責任 | 成果 |
+| --- | --- | --- | --- | --- |
+| A | 待填 | 模擬／壓測：99或100個無介面Client、統計、啟動1個圖形＋99個模擬Client的展示流程 | 模擬與啟動／清理事件、負載摘要、保存run日誌 | 待實作 |
+| B | 待填 | Server基礎：多程序、Worker、IPC傳輸／格式／路由、自訂協定與共用libdnet.a、建置及可靠性 | 實作與測試共用n_log；接入Master／Worker／IPC傳輸事件 | 待實作 |
+| C | 待填 | DOOM headless、Room、百人世界與射擊規則；Room端IPC接線與遊戲資料轉換（B04） | 房間階段、擊殺／重生、模擬耗時與Room端IPC異常 | 待實作 |
+| D | 待填 | DOOM 圖形 Client、網路執行緒、快照顯示與展示 | 連線、READY／START、快照異常、失聯與退出 | 待實作 |
 
-詳細工作、依賴與兩週安排見 [工作分解](mine/doc/our_doom/05_work_breakdown.md)，狀態見 [任務板](mine/doc/our_doom/08_decisions_tasks.md)。本次只建立本地文件與 GitHub 範本，未建立遠端 Issue 或 PR。
+Server由B、C兩人負責；D獨立修改原DOOM圖形Client；A負責模擬與測試並啟動D的程式，不另寫圖形Client。共用協定與函式庫由B維護、兩端使用同一份。Logging留給B；為分擔B的工作，B04移交C，負責Room端IPC接線與遊戲資料轉換，B保留IPC傳輸、格式與Worker路由。跨組交付與可獨立開發的測試替身見 [分工邊界](mine/doc/our_doom/10_team_boundaries.md)。
+
+新增範圍只包含 [Logging規劃](mine/doc/our_doom/11_logging.md)：B提供共用n_log，其他人接入自身模組；預設重要事件與每秒統計、每程序獨立檔案、有界背景writer。不增加加密或登入認證，原CRC與可靠性規劃保留。Logging尚未實作。
+
+詳細工作、依賴與兩週安排見 [工作分解](mine/doc/our_doom/05_work_breakdown.md)，狀態見 [任務板](mine/doc/our_doom/08_decisions_tasks.md)。交付範圍是規劃文件與GitHub範本，未建立遠端Issue或PR，也未配置分支保護。
 
 ## 現有單機建置與啟動
 

@@ -6,37 +6,43 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 
 報告日已確認為2026年12月18日。主責必須能解釋自己模組，reviewer也要能追蹤其介面與重要錯誤路徑。每項功能任務的DONE同時要求測試證據與主責導讀；若程式會動但主責無法解釋，保留REVIEW並列出待釐清內容。具體驗收見 [個人理解與報告準備](09_code_ownership_report.md)。
 
-| 成員 | 功能與檔案邊界 | 審查者 |
-| --- | --- | --- |
-| A | 原目錄新增 `n_proto.*`、`n_socket.*`、`n_crc.*`、`n_log.*`、`n_time.*`、`n_hash.*`、`n_types.h`、`n_loadgen.*`；修改原 `Makefile` | B 審網路、D 審 Client API |
-| B | 原目錄新增 `i_svmain.c`、`i_server.*`、`i_worker.*`、`i_ipc.*`，不另寫Room遊戲規則 | A 審 framing、C 審 IPC |
-| C | 直接修改 `d_main.c`、`g_game.c`、玩家／地圖／碰撞／射擊等 `p_*`、原共用遊戲標頭；新增 `d_room.*`、`i_headless.c` | B 審程序邊界、D 審呈現契約 |
-| D | 直接修改 `i_net.c`／`i_net.h`、`d_net.c`／`d_net.h`、`i_video.c`、`r_*` 與HUD顯示；測試與展示腳本置於原目錄子目錄 | C 審引擎鏈結、A 審執行緒網路 |
+| 成員 | 功能與檔案邊界 | Logging 責任 | 審查者 |
+| --- | --- | --- | --- |
+| A | 模擬／測試：`n_loadgen.*`、loadgen測試、行為與統計、`tools/run_1plus99`類啟動清理腳本；不寫圖形或Server邏輯 | 接入模擬session、啟動／超時／清理事件、每秒與最終摘要；保存run日誌及掉筆統計 | B 審協定與負載，D 審圖形程式的啟動介面 |
+| B | Server基礎：`i_svmain.c`、`i_server.*`、`i_worker.*`、`i_ipc.*`的傳輸／格式／路由；`n_proto.*`／`n_socket.*`／`n_crc.*`／`n_log.*`／`n_time.*`／`n_hash.*`／`n_types.h`與原Makefile | A03實作與測試共用logger、整合libdnet.a；接入Master／Worker／IPC傳輸事件與程序關閉 | C 審Server／IPC，A與D審共用協定消費方式 |
+| C | 直接修改 `d_main.c`、`g_game.c`、玩家／地圖／碰撞／射擊等 `p_*`、原共用遊戲標頭；新增 `d_room.*`、`i_headless.c`；B04的Room端IPC接線與遊戲DTO轉換 | 接入房間階段、出生／擊殺／重生、tick超時、每秒遊戲摘要與Room端IPC異常 | B 審程序／IPC接線與DTO的wire一致性、D 審呈現契約 |
+| D | 直接修改 `i_net.c`／`i_net.h`、`d_net.c`／`d_net.h`、`i_video.c`、`r_*`與HUD；維護圖形專用測試與使用說明，不維護A的1＋99啟動器 | 接入連線、資源檢查、client_ready、READY／START、快照異常、失聯與退出；兩執行緒共用logger | C審引擎鏈結，B審Client協定，A審啟動介面 |
 
-表內程式路徑均相對於 `linuxdoom-1.10`，測試放其 `tests` 子目錄。`d_main.c`、`g_game.c`、`doomdef.h` 等共用引擎檔由C統整，D先提出所需hook，不同時重寫同一函式。`i_net.c`／`d_net.c`與顯示修改由D主責，C審查Client不再自行裁定世界。wire共用標頭由A統整，原遊戲標頭由對應模組主責；`d_net.h`涉及引擎與快照時由C、D共同review。原Makefile由A統整。
+表內程式路徑均相對於 `linuxdoom-1.10`，測試放其 `tests` 子目錄。B、C是Server組；D獨立負責修改原DOOM成圖形Client；A負責模擬端與1＋99啟動，直接啟動D的執行檔，不重做圖形Client。
 
-## A 的任務
+`d_main.c`、`g_game.c`、`doomdef.h`等共用引擎檔由C統整，D先提出所需hook。`i_net.c`／`d_net.c`與顯示修改由D主責，C審查Client不再自行裁定世界。wire標頭、libdnet.a及原Makefile改由B統整，A／C／D提供需求和target來源清單；`d_net.h`涉及引擎與快照時由C、D共同review。單一共用庫與少量初始化hook是必要共用區，業務程式與主責仍分開。
+
+任務ID保持穩定，不再代表目前主責：A01／A02／A03／A07由B負責，B04移交C並由B審查IPC契約，D06由A負責並由D審查圖形展示結果。Logging確認保留B的A03，各人接入自己的事件。仍共34項任務，依下方分組與任務板的主責欄判斷，不按ID字首推測。整合依賴不禁止先依mock與測資開發，交付契約見 [分工邊界](10_team_boundaries.md)。
+
+固定分支依角色為A→a、B→b、C→c、D→d，不按Task ID另外開分支。例如B04由C在c完成，A03由B在b完成；PR目標為main-dev，整合發布才到main。Git操作先經人確認，合併另需檢查、非作者review與主責導讀，詳見 [協作流程](07_ai_collaboration.md)。
+
+## A 的模擬與展示任務
 
 | ID | 工作 | 依賴 | 驗收證據 |
 | --- | --- | --- | --- |
-| A01 | 在原目錄 `n_types.h`／`n_proto.h` 定義公開 DTO、協定常數與v1黃金測資 | 規劃共識 | header／record 大小、CRC、範例 bytes 與可讀解碼一致 |
-| A02 | 完成 stream decoder／encoder 與負向測試 | A01 | 逐 byte feed、合包、最大值、錯誤長度與 CRC 都有測試 |
-| A03 | Socket、部分寫入、有界 send queue、時間、logging、WAD SHA-256封裝，打包 libdnet.a | A02 | 三個產物均真實連結函式庫；短寫／EAGAIN 與雜湊測試 |
 | A04 | pthread loadgen，一名玩家一 Socket，同步加入與接收迴圈 | A03、B02 | 100 個執行緒／session，記錄 barrier 與加入結果 |
 | A05 | 模擬行為：移動、轉向、瞄準、開火、死亡與重生反應 | A04、C06 | 只走公開協定，Server 確認互相傷害，不以直接修改 Server 假造 |
-| A06 | 統計：ACK RTT、吞吐、錯誤率、CSV 與環境資訊 | A04 | request 對應正確，PONG 不誤算 INPUT ACK；不跨機時鐘相減 |
-| A07 | 修改原 `linuxdoom-1.10/Makefile`、新增同目錄config範例，分離各target物件並同步文件；根入口僅可選轉發 | A03、各模組入口 | 原Makefile建置原圖形程式、Server、loadgen、`.a`與測試，不包含假成功target |
+| A06 | 統計：ACK RTT、吞吐、錯誤率、CSV、環境與Logging設定／掉筆；接入loadgen摘要 | A04、A03 logger契約 | request配對、不跨機時鐘相減；統計不依log寫入筆數計算，原始效能資料與診斷log分開 |
+| D06 | 啟動D的1個圖形Client與99個無介面session，檢查人數、執行模擬腳本、收集證據與清理自有PID；支援獨立100連線壓測 | A05、B05、D05 | 正式展示總數100、不重寫UI；雙向射擊由D與C確認，故障時不遺留子程序 |
 
-## B 的任務
+## B 的 Server 基礎與共用邊界任務
 
 | ID | 工作 | 依賴 | 驗收證據 |
 | --- | --- | --- | --- |
+| A01 | 維護 `n_types.h`／`n_proto.h`、v1協定與黃金測資；先交付兩端共同使用的版本 | 規劃共識，A／C／D語意review | header／record大小與CRC一致，Client不需知道Room／IPC私有型別 |
+| A02 | 完成共用stream decoder／encoder與負向測試 | A01 | 逐byte、合包、最大值、錯誤長度與CRC測試；A／D連結同一實作 |
+| A03 | 共用Socket、send queue、時間、WAD hash與n_log.c／n_log.h封裝成libdnet.a；Logging依11_logging規格 | A02；logger本身可先依穩定API開發 | 三個產物同一庫；logger分程序檔案／有界writer／JSONL／限流輪替／失敗降級／截止關閉皆有測試；無遊戲邏輯 |
+| A07 | 整合原Makefile與config；先交付common／server／client／loadgen target骨架，後補完整測試與交付命令 | 早期A01，完成時A03及各模組來源清單 | B整合建置；A／C／D提交自身編譯需求，物件分離、不假成功 |
 | B01 | Master、fork、監聽與設定、FD 擁有權 | 無 | Master＋4 Worker＋Room PID 可見，無不必要 FD 繼承 |
 | B02 | Worker accept／epoll、framing、最小假房間接線 | A02、B01 | 多條 TCP 可來回，假房間清楚標示且可由真房間替換 |
-| B03 | UDS seqpacket、路由 generation、私有 IPC API 與斷線通知 | B01、A01 | 跨程序訊息、錯誤長度、舊 generation、EOF 清理 |
-| B04 | 接入C的 `d_room.c` 與修改後的原模擬呼叫點；快照對各Client填session／self | B02、B03、C03 | 不同 Worker 玩家看到同一世界且 self_id 正確 |
+| B03 | UDS seqpacket、路由generation、私有IPC格式／收送／有界佇列API、斷線通知與Worker端回覆／快照扇出；公開frame填session／self並重算CRC | B01、A01 | 跨程序訊息、錯誤長度、舊generation、EOF清理；固定模板可正確送到各Client，供C接入真Room |
 | B05 | 心跳、握手／frame timeout、流量限制、慢接收背壓 | A03、B04 | 異常連線被隔離，其他連線持續前進 |
-| B06 | SIGINT／SIGTERM、安全關閉、waitpid 與 IPC FD 清理 | B03 | 5 秒內正常結束，沒有 zombie，Port 可重新使用 |
+| B06 | SIGINT／SIGTERM、安全關閉、waitpid與IPC FD清理；主迴圈停止logger並排空 | B03、A03 logger契約 | Server總5秒關閉預算包含logger最長2秒；signal handler不寫log／join，無zombie且Port可重用 |
 | B07 | Worker 故障隔離與統計上報 | B04、B05 | 單 Worker 結束後僅其玩家離線，其他 Worker／Room 繼續 |
 
 ## C 的任務
@@ -46,11 +52,12 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | C01 | 直接修改原初始化與tic呼叫點，做headless spike；必要stub置於同目錄 | 無 | 使用原WAD／模擬，無DISPLAY可載圖，不連X11／音效，35 Hz可量測 |
 | C02 | 固定地圖幾何與規則；判斷 E1M1 空間可用性 | C01 | 兩端幾何摘要可比對；停用道具／怪物／機關，確定出生策略 |
 | C03 | Room state machine、session 與玩家 slot、READY／倒數 | B03、A01 | 容量100、倒數取消、錯誤時機、WAD mismatch 皆可重現 |
+| B04 | Room端IPC接線：在d_room.*以B的API分派CLIENT_FRAME／CLIENT_GONE／STATS／STOP，對接room_on_*及原模擬；將遊戲DTO轉成TO_CLIENT／ROOM_BROADCAST回覆與模板 | B02、B03、C03、C08；可先用固定DTO測資接線 | C主責、B審查；不同Worker玩家共享真Room，加入／輸入／快照／斷線可追蹤；session／self由B的Worker填寫且結果正確，Room不操作Client TCP FD |
 | C04 | 安全擴充玩家資料、顏色與生成 API | C01 | 無旗標污染、ID不借用 thing type、不越界訪問四人名稱 |
 | C05 | 35 Hz 輸入套用、牆面與玩家碰撞、無輸入逾時歸零 | C02、C04 | turn 不重複套用；非法位置／速度不被採納 |
 | C06 | 手槍 hitscan、冷卻、血量、擊殺、死亡與重生 | C05 | 兩名真實玩家資料互相射擊，牆面遮擋、死者不能開火 |
 | C07 | 100 名玩家初始出生、安全重生與有界屍體 | C02、C04、C06 | 百人位置合法、不強制堆疊，無空位時等待 |
-| C08 | 在原 `g_game.c` 增加快照匯出與事件資料，連接 `d_room.c`，管理life_id／sequence | C03、C06、A01 | 40-byte 玩家紀錄一致，快照可重建 Client 的玩家集合 |
+| C08 | 原g_game.c快照／事件匯出、d_room.c接線、life_id／sequence與Room Logging | C03、C06、A01，logger接入用A03 | 40-byte紀錄一致；Room階段／擊殺重生／每秒遊戲摘要可追蹤，不逐tic dump世界或把引擎指標交給writer |
 | C09 | 壓測 profiling 與模擬修正 | C07、C08、A05 | 持續35 Hz、無失控 catch-up、每 tic 耗時與瓶頸記錄 |
 
 ## D 的任務
@@ -62,8 +69,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | D03 | 真實 WELCOME／READY／START、相機與本地輸入封包 | D02、B04 | 與模擬端同協定，載入正確 WAD／map |
 | D04 | 快照套用、玩家新增／移除、life_id、姿態、HUD／手槍 | D03、C08 | 自己血量與遠端角色結果一致，移動不破壞 sector／blockmap |
 | D05 | 顯示上限、屍體清理、100人視角與渲染 profiling | D04、C07 | 無 sprite overflow 導致的不明角色消失；記錄 FPS 與視角 |
-| D06 | 1＋99 展示、可見雙向射擊、異常狀態呈現 | A05、B05、D05 | 圖形玩家能殺 bot，也能被 bot 殺並重生 |
-| D07 | 使用文件、執行截圖、展示腳本與交付報告 | D06、A06、B06 | 全員可在他人機器重現；截圖與原始結果對得上 |
+| D07 | 圖形文件／截圖、client_ready與失聯log、與A啟動器對接、統整各人成果 | D06、A06、B06、A03 logger契約 | 圖形交戰可重現；主／網路執行緒共用logger，Console狀態與JSONL有一致欄位，各組交付自身證據 |
 
 ## 全員整合任務
 
@@ -78,16 +84,19 @@ I02可以先在原檔案的修改呼叫點使用固定測資驗證，不等待�
 
 ## 依賴與整合節奏
 
+以下列主要整合路徑，完整前置條件以任務表為準。B04現由C主責，完整驗收需要C08的真快照；早期可用固定DTO驗證IPC接線，不把測資當作真遊戲結果。
+
 ```text
-A01 → A02 → A03 ─┬→ A04 → A05 → A06
-                 ├→ B02 → B04 → B05 → B06／B07
-                 └→ D02 → D03 → D04 → D05 → D06
-B01 → B03 → C03 ────────────┘
+A01 → A02 → A03 → A04 → A05 → A06
+B01／A02 → B02；B01／A01 → B03 → C03
 C01 → C02／C04 → C05 → C06 → C07／C08 → C09
-                     C08 ─────────→ D04
+B02／B03／C03／C08 → B04(C) → B05／B07
+A03／B03 → B06
+A03／D01 → D02；D02／B04 → D03 → D04 → D05
+C08 → D04；A05／B05／D05 → D06(A)
 ```
 
-第一天各自建立最小可替換的 stub：A 黃金封包、B 假 Room、C 固定輸入的真引擎、D 假快照。stub 的輸入輸出要符合共同 API，不另創臨時協定；交付時必須清除或明確限制為測試用途。
+新分工的第一批交付：B先提供黃金封包、最小libdnet.a與假Server／假Room；A先做單session、pthread與啟動器；C用固定輸入測原引擎並交付快照測資；D以測資顯示假快照。測試替身符合共同契約並明確標示用途，不能當正式百人或射擊證據。
 
 每天同步：已完成哪個任務與證據、下一個依賴誰、是否更動共同介面，以及負責人今天能解釋哪段新程式。每人每天保留至少30分鐘閱讀／執行／記錄當天改動；不要把理解工作全留到最後三天。不要用「AI寫完了」取代驗收。
 
@@ -95,18 +104,16 @@ C01 → C02／C04 → C05 → C06 → C07／C08 → C09
 
 | 日期與開發日 | A | B | C | D | 門檻 |
 | --- | --- | --- | --- | --- | --- |
-| 12月4日 D1 | A01／A02 | B01／B03原型 | C01／C02 | D01 | I01，分工與共同介面確認 |
-| 12月5日 D2 | A03原型 | B02接線 | 兩人C05／C06 spike | 快照圖形spike | I02，高風險先驗證 |
-| 12月6至7日 D3至D4 | A03／A04 | B03／B04 | C03／C04／C05 | D02／D03 | 10名玩家端到端；各自導讀主要流程 |
-| 12月8至9日 D5至D6 | A05／A06 | B04／B05 | C06／C07／C08 | D04 | 兩人交戰與百人出生 |
-| 12月10至11日 D7至D8 | 50→100負載、A07提前整合 | 背壓與統計 | C09 | D05／D06 | I03，1＋99核心展示 |
-| 12月12至13日 D9至D10 | 效能與建置補齊 | B06／B07 | 同步／戰鬥修正 | D07、展示修正 | 完成故障矩陣，13日結束新增功能 |
+| 12月4至7日 D1至D4 | 舊計畫期間，實際進度待確認 | 同左 | 同左 | 同左 | 歷史目標不當完成證據；未完成的I01／I02先補驗證 |
+| 12月8至9日 D5至D6 | A04／A05、啟動器骨架與mock測試 | A01至A03、A07早期骨架、B02／B03與假Room測試 | headless與兩人射擊優先，C07／C08、B04接線 | D01至D04、固定快照與真Server對接 | 先固定契約與最小閉環，再確認百人出生；全TODO不得假設前置已完成 |
+| 12月10至11日 D7至D8 | 50→100負載、D06的1＋99流程 | 背壓與統計、A07整合 | C09 | D05、雙向射擊圖形驗證 | I03，1＋99核心展示 |
+| 12月12至13日 D9至D10 | A06效能資料、D06清理與採證 | B06／B07、建置與函式庫回歸 | 同步／戰鬥修正 | D07、圖形呈現修正 | 完成故障矩陣，13日結束新增功能 |
 | 12月14日 D11 | 全員乾淨環境回歸與穩定版整理 | 全員 | 全員 | 全員 | 記錄可重現commit、真實數據、截圖與備援錄影 |
 | 12月15日 D12 | A程式碼導讀與互問 | B程式碼導讀與互問 | C程式碼導讀與互問 | D程式碼導讀與互問 | 每人能從入口追到結果，補齊不懂之處 |
 | 12月16日 D13 | 全員第一次完整演練與問題修補 | 全員 | 全員 | 全員 | 串聯架構、程式碼、測試與展示；老師問答模擬 |
 | 12月17日 D14 | 全員最終演練、交付檢查與備份 | 全員 | 全員 | 全員 | I04，固定展示版本與步驟，避免大改 |
 | 12月18日 報告 | 各自說明負責模組與程式碼，參與10分鐘整體展示和問答 | 全員 | 全員 | 全員 | 報告時段待確認；暫以當日為程式／文件deadline |
 
-日期是依12月4日為起點的計畫，不代表先前任務已完成。報告長度已確認為10分鐘；在課程另行通知前，12月18日同時作為程式與文件deadline的工程假設，不得寫成老師已公布的截止。若實際開始日延後，先重估可用時數與核心風險，不直接刪掉理解與演練時間。12月14日後只處理影響核心驗收的必要修正，修改後重跑相關測試，並由主責重新導讀變更；不為了展示臨時換架構或新增未理解的大功能。
+日期以12月8日的新分工修訂，保留原D1至D14的日期對照，不代表先前任務已完成。現任務板仍全TODO，應先由各人填真實進度與可投入時數；這是倒推目標，不保證六天內可完成全部功能。報告長度已確認10分鐘，12月18日暫為程式與文件deadline工程假設。若進度不足，先處理核心風險並共同決定調整，不直接刪掉理解／演練或默默降低百人射擊目標。12月14日後只做必要修正並重跑測試與導讀。
 
 若 D2 或 D8 未通過，優先修最小閉環。任何改成純網路服務、減少玩家、改用其他引擎等重大範圍變動，都需使用者／團隊明確決策；不得為趕時程默默降低完成定義。

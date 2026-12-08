@@ -22,10 +22,14 @@
 
 | 成員 | 必須能指到的程式與資料 | 必須能解釋的設計 | 必須能自行重現的情境 |
 | --- | --- | --- | --- |
-| A | n_proto／n_socket／n_crc／n_loadgen、decoder緩衝、request表、pthread上下文、原Makefile的libdnet.a連結 | 長度與byte order、拆包／合包、部分寫入、CRC範圍、一執行緒一Socket、barrier、延遲統計 | 分片封包、錯誤CRC、100個獨立session、request與ACK配對、p95的計算來源 |
-| B | i_server／i_worker／i_ipc／i_svmain、PID／FD表、epoll事件、IPC路由與generation、send queue | fork前後FD歸屬、Worker如何服務多條連線、IPC用途、EOF／timeout／背壓、signal與waitpid | 慢接收端、Worker結束、半包timeout、SIGINT清理，以及其他玩家能否繼續 |
-| C | 原d_main／g_game／p_*、d_room、players／mobj、輸入slot、房間phase、life_id | headless初始化、35 Hz更新、輸入套用、牆面與命中、射速、死亡／重生、百人出生與顏色flags | 被牆擋的射擊、傷害與擊殺、安全重生、逾時輸入歸零、完整快照從哪裡取得 |
+| A | n_loadgen、request表、pthread上下文、模擬行為、指標樣本、1＋99啟動器與自己的PID表；了解共用庫用法 | 一執行緒一Socket、barrier、收送與ACK配對、瞄準／開火腳本、p95、啟動D的程式而非重寫UI | 99bot＋1圖形確實同房、獨立100連線壓測、啟動失敗／SIGINT清理、結果與Server計數對照 |
+| B | i_server／i_worker／i_ipc／i_svmain、共用n_proto／n_socket／n_crc等、libdnet.a與原Makefile、PID／FD、epoll、generation與send queue | 協定長度／byte order／CRC、stream framing與部分寫入、fork／FD、IPC、背壓、signal／waitpid、共用庫如何被兩端連結 | 分片／錯誤CRC、Client連同一codec、慢接收端、Worker故障、timeout、SIGINT及其他玩家繼續 |
+| C | 原d_main／g_game／p_*、d_room、Room端IPC分派與DTO、players／mobj、輸入slot、房間phase、life_id | B04如何使用B的IPC API、session／路由綁定與遊戲DTO轉換；headless初始化、35 Hz更新、輸入套用、牆面與命中、射速、死亡／重生、百人出生與顏色flags | 跨Worker輸入如何進同一Room、斷線／STOP清理；被牆擋的射擊、傷害與擊殺、安全重生、逾時輸入歸零、完整快照從哪裡取得 |
 | D | 原i_net／d_net／d_main的Client hook、r_*／HUD、pthread佇列、快照與渲染角色對應 | 網路／主執行緒分工、snapshot套用、blockmap／sector鏈結、self_id／life_id、避免本地重複模擬、渲染上限 | 遠端移動、血量與死亡顯示、重生、玩家斷線移除、網路失聯但畫面不被阻塞 |
+
+這是兩人Server（B、C）、一人圖形Client（D）、一人模擬與啟動（A）的理解邊界。A不須維護D的渲染與網路pthread，D不須實作bot；兩者都須了解公開協定與libdnet.a用法。B維護共用庫，不表示Client要理解Server私有Room資料。
+
+Logging新增後，B另須能解釋n_log的程序／執行緒安全、為何fork後才初始化writer、有界佇列的掉筆與停止期限、JSONL escaping及輪替／I/O失敗；A能解釋loadgen與啟動器如何配置run ID、保存logger統計且不以log筆數當吞吐。C、D各自能指出業務事件在哪裡產生、關聯ID從哪裡取得，以及為何不把引擎指標或網路緩衝交給背景writer。驗收依 [Logging規格](11_logging.md)，不能把沒有實作的login或加密當作成果。
 
 ## 一項功能如何算理解完成
 
@@ -82,13 +86,13 @@
 
 | 對象 | 問題 |
 | --- | --- |
-| A | recv只收到半個Header怎麼辦？兩個frame一起進來呢？p95如何由樣本算出？ |
-| B | fork後哪些FD必須關閉？為什麼用generation？一個Client不讀資料會影響其他人嗎？ |
+| A | 如何確認不是101個Client？99個pthread是否各有Socket？圖形啟動失敗如何清理？p95如何由樣本算出？ |
+| B | 半個Header或兩個frame如何解析？CRC保護哪些bytes？fork後哪些FD要關？慢Client為何不拖住其他人？ |
 | C | 玩家說自己命中時Server為何不直接相信？重複輸入會不會多射一槍？沒有安全出生點怎麼辦？ |
 | D | 為何網路執行緒不能直接改mobj？重生如何和舊角色區分？沒有新快照時畫面做什麼？ |
 | 全員 | 100人證據在哪裡？哪一段是IPC？目前的效能瓶頸與未完成功能是什麼？ |
 
-如需練習修改參數或加log，使用練習分支並自行重跑測試，不在凍結展示版本上臨時改未知程式。
+如需練習修改參數或加log，使用自己的clone／worktree與角色固定分支，保留已驗證的展示commit並自行重跑測試；Git操作先依協作規則取得確認，不在凍結展示版本上臨時改未知程式。
 
 ## 報告前的兩次演練
 
