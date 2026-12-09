@@ -75,7 +75,7 @@
 | B05 心跳與背壓 | B | TODO | 待建立 |
 | B06 安全關閉 | B | TODO | 待建立 |
 | B07 Worker故障 | B | TODO | 待建立 |
-| C01 headless原型 | C | TODO | 待建立 |
+| C01 headless原型 | C | ACTIVE | 分支c；`i_headless.c`、`d_main.c`的`DOOM_HEADLESS`分流與`tests/c01_headless_smoke.sh`；2026-12-09於WSL Ubuntu 26.04／gcc 15.2實測：ldd無X11、無DISPLAY載入E1M1、350 tic平均35.00 Hz、原linuxxdoom仍可建置（需`-std=gnu89`）。暫用printf待A03 n_log；過渡建置待B加入server target；待主責導讀與非作者review |
 | C02 固定世界 | C | TODO | 待建立 |
 | C03 房間狀態機 | C | TODO | 待建立 |
 | C04 百人資料與生成 | C | TODO | 待建立 |

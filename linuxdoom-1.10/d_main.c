@@ -40,6 +40,12 @@ static const char rcsid[] = "$Id: d_main.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 #include <fcntl.h>
 #endif
 
+#ifdef DOOM_HEADLESS
+#include <errno.h>
+#include <string.h>
+#include <time.h>
+#endif
+
 
 #include "doomdef.h"
 #include "doomstat.h"
@@ -346,6 +352,123 @@ void D_Display (void)
 
 
 
+#ifdef DOOM_HEADLESS
+//
+// D_HeadlessLoop (task C01)
+//  Dedicated-server loop: advance the world at a fixed TICRATE using its
+//  own monotonic clock. Unlike D_DoomLoop/TryRunTics it never waits for
+//  other nodes, never draws or mixes sound, and sleeps between tics
+//  instead of spinning the CPU.
+//  C01 has no network input yet, so player commands are empty; the Room
+//  (C03/C05) will fill netcmds from IPC instead.
+//  -headless_tics N  stops after N tics (0 or absent = run forever).
+//
+static long long D_NowNs (void)
+{
+    struct timespec	ts;
+
+    clock_gettime (CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static void D_SleepUntilNs (long long when)
+{
+    struct timespec	ts;
+
+    ts.tv_sec = when / 1000000000LL;
+    ts.tv_nsec = when % 1000000000LL;
+    // Retry if a signal interrupts the sleep.
+    while (clock_nanosleep (CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR)
+	;
+}
+
+static void D_HeadlessLoop (void)
+{
+    const long long	tic_ns = 1000000000LL / TICRATE;
+    long long		start_ns, next_ns, report_ns, now, spent;
+    long long		sum_ns = 0, max_ns = 0, report_max_ns = 0;
+    int			limit = 0;
+    int			report_tics = 0;
+    int			late_tics = 0;
+    int			buf, i, p;
+
+    p = M_CheckParm ("-headless_tics");
+    if (p && p < myargc-1)
+	limit = atoi (myargv[p+1]);
+
+    printf ("D_HeadlessLoop: TICRATE=%d gamestate=%d E%dM%d players:",
+	    TICRATE, gamestate, gameepisode, gamemap);
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (playeringame[i])
+	    printf (" %d", i);
+    printf (" tic_limit=%d\n", limit);
+
+    start_ns = next_ns = report_ns = D_NowNs ();
+
+    while (limit <= 0 || gametic < limit)
+    {
+	now = D_NowNs ();
+
+	// No input source yet: every player stands still this tic.
+	buf = (gametic/ticdup) % BACKUPTICS;
+	for (i=0 ; i<MAXPLAYERS ; i++)
+	    memset (&netcmds[i][buf], 0, sizeof(ticcmd_t));
+
+	G_Ticker ();
+	gametic++;
+	maketic++;
+
+	spent = D_NowNs () - now;
+	sum_ns += spent;
+	if (spent > max_ns)
+	    max_ns = spent;
+	if (spent > report_max_ns)
+	    report_max_ns = spent;
+	report_tics++;
+
+	// Once per second of game time, print the measured rate.
+	if (report_tics == TICRATE)
+	{
+	    now = D_NowNs ();
+	    printf ("headless: tic=%d hz=%.2f max_tic_ms=%.3f late=%d\n",
+		    gametic,
+		    report_tics * 1e9 / (double)(now - report_ns),
+		    report_max_ns / 1e6, late_tics);
+	    fflush (stdout);
+	    report_ns = now;
+	    report_tics = 0;
+	    report_max_ns = 0;
+	}
+
+	// Schedule the next tic on a fixed grid. If we fell more than one
+	// tic behind, restart the grid instead of bursting catch-up tics.
+	next_ns += tic_ns;
+	now = D_NowNs ();
+	if (now - next_ns > tic_ns)
+	{
+	    late_tics++;
+	    next_ns = now;
+	}
+	else
+	    D_SleepUntilNs (next_ns);
+    }
+
+    now = D_NowNs ();
+    printf ("headless summary: tics=%d elapsed_s=%.3f avg_hz=%.2f"
+	    " avg_tic_ms=%.3f max_tic_ms=%.3f late=%d\n",
+	    gametic,
+	    (now - start_ns) / 1e9,
+	    gametic * 1e9 / (double)(now - start_ns),
+	    gametic ? sum_ns / 1e6 / gametic : 0.0,
+	    max_ns / 1e6, late_tics);
+    fflush (stdout);
+
+    // Plain exit: I_Quit would also save ~/.doomrc, which a server must not do.
+    exit (0);
+}
+#endif
+
+
 //
 //  D_DoomLoop
 //
@@ -355,7 +478,7 @@ void D_DoomLoop (void)
 {
     if (demorecording)
 	G_BeginRecording ();
-		
+
     if (M_CheckParm ("-debugfile"))
     {
 	char    filename[20];
@@ -363,7 +486,11 @@ void D_DoomLoop (void)
 	printf ("debug output to: %s\n",filename);
 	debugfile = fopen (filename,"w");
     }
-	
+
+#ifdef DOOM_HEADLESS
+    D_HeadlessLoop ();	// never returns; no window is opened
+#endif
+
     I_InitGraphics ();
 
     while (1)
@@ -1006,7 +1133,13 @@ void D_DoomMain (void)
 	}
 	autostart = true;
     }
-    
+
+#ifdef DOOM_HEADLESS
+    // The server has no title screen or menu: always load the level
+    // (E1M1 unless -warp/-episode chose another one).
+    autostart = true;
+#endif
+
     // init subsystems
     printf ("V_Init: allocate screens.\n");
     V_Init ();
