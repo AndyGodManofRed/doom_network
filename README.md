@@ -1,69 +1,122 @@
 # DOOM 百人射擊服務
 
-目前保留原版 Linux DOOM 與本地 64-bit 相容性修改；百人 Client/Server 功能尚在規劃，還未實作。目標是在同一房間以 1 個圖形客戶端加 99 個模擬玩家，展示手槍射擊、傷害、死亡與重生。
+把 Linux DOOM 1.10 改造成 Client/Server 射擊服務。目標是讓 100 名玩家進入同一個房間：正式展示時有 1 個圖形客戶端，另外 99 個是模擬客戶端，由伺服器判定移動、射擊、傷害、死亡與重生。
 
-開發方式為直接修改 `linuxdoom-1.10` 的原始程式與 Makefile，沿用現有遊戲迴圈、碰撞、射擊和繪圖。必要的新 Server、IPC、協定函式庫與 loadgen 也放在同一目錄；`mine` 僅放說明與規劃文件。功能待四人分工後實作。
+> **目前狀態：規劃階段。** 這個 repo 目前只有原版 Linux DOOM（含本地 64-bit 相容性修改）和規劃文件。百人 Server、Client、IPC、協定函式庫、loadgen 與 Logging **都還沒實作**。文件裡出現的命令、API 和效能目標都是規劃內容，不能當成已經可以使用的功能。
 
-報告日為2026年12月18日，報告長度為10分鐘；在課程另行通知前，工程排程暫以12月18日同時作為程式與文件deadline，但這不是已確認的繳交公告。每位成員都須深入理解自己負責的程式碼。排程預留12月15日至17日作個人導讀與演練；功能完成也需要負責人能解釋與重現。詳見 [個人程式碼理解與報告準備](mine/doc/our_doom/09_code_ownership_report.md)。
+## 專案一覽
 
-先讀 [現有 DOOM 入門](mine/doc/old_doom/README.md)，再讀 [改寫規劃與分工](mine/doc/our_doom/README.md)。AI 或組員開始工作前請讀 [AGENTS.md](AGENTS.md) 與 [協作流程](mine/doc/our_doom/07_ai_collaboration.md)。
+| 項目 | 內容 |
+| --- | --- |
+| 遊戲範圍 | 單張地圖、只有手槍、沒有怪物也沒有撿道具，所有玩家加入後才開戰 |
+| 架構 | 由單一 Room 程序持有權威世界狀態，搭配多個 Network Worker 程序，程序之間用 UDS IPC 溝通 |
+| 傳輸 | 原生 TCP 加上自訂二進位協定（禁止 HTTP 和 WebSocket），Client 與 Server 共用 `libdnet.a` |
+| 範圍外 | TLS、Payload 加密、登入認證；最新加入範圍的只有 [Logging](mine/doc/our_doom/11_logging.md) |
+| 報告 | 2026-12-18，長度 10 分鐘 |
+| 工程 deadline | 暫以 2026-12-18 作為程式與文件的截止日（這是工程假設，課程尚未正式公告） |
 
-團隊分支採 `main → main-dev → a／b／c／d` 建立，各人使用自己的固定分支；成果以PR反向合併至main-dev，再整合發布至main。Git修改操作先由人確認，合併另須相關檢查、非作者review與主責導讀。此批規劃文件與新規則經使用者同意先提交main作為初始化共同起點；其他分支尚待確認建立，詳見協作流程。
+## 從哪裡開始讀
 
-## 團隊功能分工
+1. [現有 DOOM 入門](mine/doc/old_doom/README.md)：原版的運作方式，以及 4 人 P2P 多人連線。
+2. [改寫規劃總覽](mine/doc/our_doom/README.md)：目標、閱讀順序與分工。
+3. 接著依角色閱讀：
 
-下列 A 至 D 是待填姓名的角色，不代表已完成貢獻。正式交付前填寫實際姓名、GitHub 帳號與成果 PR。
+| 你要做的事 | 必讀 |
+| --- | --- |
+| 任何實作 | [範圍與驗收](mine/doc/our_doom/01_scope_acceptance.md)、[架構與介面](mine/doc/our_doom/02_architecture_interfaces.md)、[工作分解](mine/doc/our_doom/05_work_breakdown.md)中自己負責的任務 |
+| 網路、協定、IPC | 以上文件，再加上 [協定 v1](mine/doc/our_doom/03_protocol_v1.md) |
+| 引擎、Room、圖形 Client | 以上文件，再加上 [DOOM 改寫路線](mine/doc/our_doom/04_doom_integration.md) |
+| 跨組交付與測試替身 | [分工邊界](mine/doc/our_doom/10_team_boundaries.md) |
+| Git 操作、使用 AI | [AGENTS.md](AGENTS.md)、[協作流程](mine/doc/our_doom/07_ai_collaboration.md) |
+| 查看狀態與決策 | [決策與任務板](mine/doc/our_doom/08_decisions_tasks.md) |
+| 準備報告 | [程式碼理解與報告準備](mine/doc/our_doom/09_code_ownership_report.md)、[測試與交付](mine/doc/our_doom/06_test_delivery.md) |
 
-| 角色 | 姓名與 GitHub 帳號 | 功能責任 | Logging 責任 | 成果 |
+## 目錄結構
+
+```
+.
+├── linuxdoom-1.10/     原版 DOOM 原始碼與 Makefile；新的 Server/IPC/協定/loadgen 也會加在這裡
+├── mine/doc/old_doom/  現有 DOOM 的分析文件
+├── mine/doc/our_doom/  百人改寫的規劃、協定、分工與任務板（mine 只放文件）
+├── .github/            Issue 與 PR 範本
+├── ipx/ sersrc/ sndserv/  原版 DOS 網路驅動與音效伺服器（保留不動）
+├── doom1.wad           遊戲資料（來源與再散布條件尚待確認）
+└── AGENTS.md           AI 與組員的協作規則
+```
+
+所有實作都直接修改 `linuxdoom-1.10` 裡的原始檔案，並沿用原本的 `Makefile`。不要另外建立引擎副本或獨立的實作目錄。
+
+## 團隊分工
+
+A 至 D 是角色代號，姓名還沒填。正式交付前要填上實際姓名、GitHub 帳號和成果 PR。
+
+| 角色 | 姓名／GitHub | 功能責任 | Logging 責任 | 成果 |
 | --- | --- | --- | --- | --- |
-| A | 待填 | 模擬／壓測：99或100個無介面Client、統計、啟動1個圖形＋99個模擬Client的展示流程 | 模擬與啟動／清理事件、負載摘要、保存run日誌 | 待實作 |
-| B | 待填 | Server基礎：多程序、Worker、IPC傳輸／格式／路由、自訂協定與共用libdnet.a、建置及可靠性 | 實作與測試共用n_log；接入Master／Worker／IPC傳輸事件 | 待實作 |
-| C | 待填 | DOOM headless、Room、百人世界與射擊規則；Room端IPC接線與遊戲資料轉換（B04） | 房間階段、擊殺／重生、模擬耗時與Room端IPC異常 | 待實作 |
-| D | 待填 | DOOM 圖形 Client、網路執行緒、快照顯示與展示 | 連線、READY／START、快照異常、失聯與退出 | 待實作 |
+| A | 待填 | 模擬與壓測：99 或 100 個無介面 Client、統計數據，以及「1 個圖形 + 99 個模擬」的啟動與清理流程 | 模擬與啟動／清理事件、負載摘要、保存 run 日誌 | 待實作 |
+| B | 待填 | Server 基礎：多程序、Worker、IPC 傳輸／格式／路由、自訂協定與共用 `libdnet.a`、建置與可靠性 | 實作共用的 `n_log`；接入 Master／Worker／IPC 事件 | 待實作 |
+| C | 待填 | DOOM headless 模式、Room、百人世界與射擊規則；Room 端 IPC 接線與資料轉換（B04） | 房間階段、擊殺／重生、tick 耗時、Room 端 IPC 異常 | 待實作 |
+| D | 待填 | 修改原 DOOM 成為圖形 Client：TCP／網路執行緒、快照顯示、HUD | 連線、READY／START、快照異常、失聯與退出 | 待實作 |
 
-Server由B、C兩人負責；D獨立修改原DOOM圖形Client；A負責模擬與測試並啟動D的程式，不另寫圖形Client。共用協定與函式庫由B維護、兩端使用同一份。Logging留給B；為分擔B的工作，B04移交C，負責Room端IPC接線與遊戲資料轉換，B保留IPC傳輸、格式與Worker路由。跨組交付與可獨立開發的測試替身見 [分工邊界](mine/doc/our_doom/10_team_boundaries.md)。
+- Server 由 B、C 兩人負責。A 啟動的是 D 寫的圖形程式，A 不另寫圖形 Client。
+- 任務 ID 的字首不代表目前負責人：A01、A02、A03、A07 由 B 負責，B04 由 C 負責，D06 由 A 負責。以[任務板](mine/doc/our_doom/08_decisions_tasks.md)為準。
 
-新增範圍只包含 [Logging規劃](mine/doc/our_doom/11_logging.md)：B提供共用n_log，其他人接入自身模組；預設重要事件與每秒統計、每程序獨立檔案、有界背景writer。不增加加密或登入認證，原CRC與可靠性規劃保留。Logging尚未實作。
+## 重要時程
 
-詳細工作、依賴與兩週安排見 [工作分解](mine/doc/our_doom/05_work_breakdown.md)，狀態見 [任務板](mine/doc/our_doom/08_decisions_tasks.md)。交付範圍是規劃文件與GitHub範本，未建立遠端Issue或PR，也未配置分支保護。
+| 日期 | 目標 |
+| --- | --- |
+| 12-13 | 停止新增功能（feature freeze） |
+| 12-14 | 驗證穩定版本 |
+| 12-15 | 個人程式碼導讀 |
+| 12-16 至 12-17 | 報告演練 |
+| 12-18 | 10 分鐘報告 |
 
-## 現有單機建置與啟動
+每位成員都必須能解釋自己負責的程式：主要呼叫流程、資料結構、OS 機制、資源清理，以及錯誤處理。只有測試通過還不能把任務標成 DONE。
 
-以下保留既有 Linux 操作筆記。新 Server／Client／loadgen 的預計命令見規劃，尚不可當成現成功能執行。
+## 分支與 PR 流程
 
-## install dependency
 ```
+main（穩定版）  ←  main-dev（整合）  ←  a / b / c / d（每人固定分支）
+```
+
+- 日常工作在自己角色的分支上進行，PR 方向是 `a|b|c|d → main-dev → main`。不要直接 commit 到 `main` 或 `main-dev`。
+- 建立分支、commit、push、開 PR 之前，要先讓人確認具體操作。合併需要通過檢查、至少一位非作者的組員 review，以及負責人的程式導讀。
+- 目前遠端只有 `main`；`main-dev` 和 `a`／`b`／`c`／`d` 分支還沒建立，也還沒設定 branch protection。
+
+## 建置與執行原版 DOOM（Linux）
+
+以下只適用於**現有的單機版**。新的 Server、Client、loadgen 建置目標還不存在。產生的執行檔是 Linux 程式，不能在 Windows 上直接執行；可以用 Linux 主機、VM 或 WSL。
+
+**1. 安裝依賴**（Ubuntu／Debian）
+
+```bash
 sudo apt update
-sudo apt install -y \
-    x11-utils \
-    xserver-xephyr \
-    x11-apps \
-    libnsl-dev:amd64
+sudo apt install -y build-essential libx11-dev libxext-dev libnsl-dev \
+  x11-utils xserver-xephyr x11-apps
 ```
 
-## compile
-```
-cd linuxdoom-1.10/
-mkdir linux # *.o will put in this dir
+**2. 編譯**（在 repo 根目錄執行）
+
+```bash
+export DOOMWADDIR="$(pwd)"   # doom1.wad 所在目錄
+cd linuxdoom-1.10
+mkdir -p linux               # .o 檔與執行檔會輸出到這裡
 make
 ```
 
-## run doom
+**3. 開一個 8-bit 的 Xephyr 視窗**（在另一個終端機執行）
 
-change below path to absolute path
-```
-export DOOMWADDIR=/......./DOOM/
-```
-
-open xephyr disply window
-```
-DISPLAY=:0 Xephyr :3 \
-    -screen 1280x800x8 \
-    -ac \
-    -nolisten tcp
+```bash
+DISPLAY=:0 Xephyr :3 -screen 1280x800x8 -ac -nolisten tcp
 ```
 
-open a new terminl and execute doom
-```
+**4. 啟動遊戲**（回到 `linuxdoom-1.10` 目錄）
+
+```bash
 DISPLAY=:3 ./linux/linuxxdoom -3
 ```
+
+`-3` 是畫面縮放倍數，與玩家人數無關。開新的終端機時要重新設定 `DOOMWADDIR`。更多說明與原版雙人連線範例見 [啟動方式與程式閱讀路線](mine/doc/old_doom/03_running_and_reading.md)。
+
+## 授權與來源
+
+原始碼來自 [id Software DOOM](https://github.com/id-Software/DOOM)，授權見 [LICENSE.TXT](LICENSE.TXT)，原版發布說明見 [README_BK.TXT](README_BK.TXT)。`doom1.wad` 已經在 repo 裡，但檔案存在不代表來源與再散布條件已經確認，交付前要查清楚。
