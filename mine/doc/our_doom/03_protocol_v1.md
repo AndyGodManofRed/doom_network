@@ -66,6 +66,8 @@ kind 為 0 圖形、1 模擬；兩者享有相同遊戲權限，不給模擬端�
 
 Client 與 Server 都計算實際 WAD 的 SHA-256 bytes，HELLO 不一致就拒絕。這用來避免資源不同，不是驗證玩家身分。所有程序從同一份設定取得 map／rules；Client 必須確認 WELCOME 的 tick 與 map 是否支援，不支援就中止。
 
+第一版採固定展示版本方案，不在HELLO、WELCOME或READY增加ruleset／geometry digest欄位。正式整合使用同一個已驗證commit建置Server與Client，並由C、D在T16比較套用固定門與停用機關後的地圖狀態摘要。WAD SHA-256只能證明資源檔相同，不能單獨證明執行期幾何規則相同；T16不通過就不得使用該build作正式展示。這項測試不代表Server會在每次連線時自動拒絕不同程式版本。
+
 player_id 範圍 0 至 99，WELCOME 僅在 Room 接受並配置玩家slot後送出，不必等待物理角色全部出生。房間 player slot 可以在 LOBBY 離開後重用，但 session_id 在同一次 Server 執行期間不能重用；溢位時拒絕新 session，不能回繞。
 
 ## 操作與回應的 Body
@@ -76,7 +78,7 @@ forward／strafe 使用 DOOM ticcmd 的移動命令單位，合法範圍 -50 至
 
 input_seq 從 1 遞增；同 session 不允許倒退或重複。超過 u32 範圍須結束 session，不回繞。observed_server_tick 是除錯與新鮮度資訊，不作 Client 改寫伺服器時間或延遲補償的依據。
 
-Room 在每個 tic 取最新有效輸入。轉向增量每筆最多使用一次；如果沒有新輸入，不重複套用上次的 turn。forward／strafe／fire 可維持至最後有效 INPUT 後 250 ms，之後歸零，避免斷線玩家一直走路開火。尚未輪到模擬的輸入可能被更新的輸入取代，必須記錄數量。
+Room 在每個 tic 取最新有效輸入。如果同一tic開始前收到多筆有效INPUT，只套用其中最新一筆的turn；被取代INPUT的turn不累加、不延後補算，但仍記錄被取代數量。每個input_seq的轉向增量最多使用一次；如果沒有新輸入，不重複套用上次的turn。forward／strafe／fire可維持至最後有效INPUT後250 ms，之後歸零，避免斷線玩家一直走路開火。
 
 INPUT_ACK 固定 12 bytes：`input_seq:u32, accept_tick:u32, status:u16, reserved:u16`。status 0 表示 Room 已驗證並接受，不表示已命中，也不保證這一筆未被後續輸入取代。真正被模擬消費的 sequence 放在 SNAPSHOT。死者的移動與開火不生效，回應 status 1；違法數值則 ERROR。
 
@@ -106,6 +108,17 @@ Worker 取得 Room 共用快照後，為每個 Client 填 Header session_id、se
 | 38 | 2 | weapon_pose:u16，0 待機、1 開火、2 恢復、3 死亡隱藏 |
 
 Body 長度必須恰等於 `16 + player_count * 40`；player_count 不超過 100，ID 不可重複。接收新快照後，不在名單的舊玩家要移除。未出生玩家的座標只能當占位值，不渲染成活角色。life_id 改變則重建相應角色呈現，不能沿用屍體狀態。
+
+`pose_frame` 對照提案由 B／C／D 在 A01 審閱。序號在各 pose 內從 0 起算。
+
+| pose | 合法 `pose_frame` | 對應畫面順序 |
+| --- | --- | --- |
+| 0 站立 | 0 | `S_PLAY` |
+| 1 移動 | 0–3 | `S_PLAY_RUN1`至`S_PLAY_RUN4` |
+| 2 開火 | 0–1 | `S_PLAY_ATK1`、`S_PLAY_ATK2` |
+| 3 死亡 | 0–6 | `S_PLAY_DIE1`至`S_PLAY_DIE7` |
+
+C將引擎狀態轉成表內序號，B檢查組合，D用本地對照表呈現。引擎狀態名稱只供對照，wire欄位維持`u16`。黃金測資覆蓋各列上界及越界拒絕。
 
 100 人時完整 frame 是 `24 + 16 + 100 * 40 = 4,040 bytes`。10 Hz 發給 100 名玩家，應用資料約 4.04 MB/s，不含 TCP/IP、ACK、操作回應與事件。這是估算，不是實測；單機 loopback 也不能代表 LAN 頻寬表現。
 

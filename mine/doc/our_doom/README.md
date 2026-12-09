@@ -21,6 +21,7 @@
 | [個人程式碼理解與報告準備](09_code_ownership_report.md) | 各人要懂到什麼程度、導讀驗收、問答與報告演練 |
 | [Server Client 與模擬分工邊界](10_team_boundaries.md) | 兩人Server、一人原DOOM Client、一人模擬與1＋99啟動；如何分開開發與交付 |
 | [Logging設計與驗收](11_logging.md) | 共用logger、事件欄位、程序／執行緒輸出、有界佇列、輪替、故障與壓測證據 |
+| [B Server 基礎與共用介面開發規劃](12_b_development_plan.md) | B如何先解除A／C／D的介面依賴，再完成多程序Server、IPC、Logging與可靠性 |
 
 先讀 [現有 DOOM 入門](../old_doom/README.md)，再讀範圍、架構與自己負責的模組。四位成員都應讀協定與協作規則。
 

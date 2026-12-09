@@ -48,7 +48,7 @@ Room端的EOF／背壓／STOP由B的API回報，C在Room迴圈處理玩家清除
 | 交付 | 主責 | 接收方 | 最低內容 |
 | --- | --- | --- | --- |
 | protocol v1與黃金測資 | B | A、C、D | 明確bytes、大小、CRC、單位、成功／錯誤案例；規格變更同步所有消費者 |
-| libdnet.a與公開標頭 | B | A、D及Server | 從同一版原碼可建置；不include Room或DOOM引擎私有標頭 |
+| libdnet.a與公開標頭 | B | A、D及Server | 先交付最小庫與可執行的loopback假Server，再交付含Logging的完整archive。同一次互通驗收使用同一版本 |
 | n_log與Logging契約 | B | A、C、D | 每程序獨立檔案與writer、有界佇列、欄位／等級／輪替、fork後初始化、掉筆統計與截止關閉；各人接入自身業務點 |
 | IPC傳輸／格式與Worker路由API | B | C | CLIENT_FRAME／CLIENT_GONE／TO_CLIENT／ROOM_BROADCAST／STATS／STOP；generation、佇列、EOF與生命週期；固定模板填session／self及CRC |
 | 真Room的IPC接線與遊戲DTO轉換（B04） | C，B審查 | B及整合測試 | Room迴圈分派事件、呼叫遊戲邏輯、回覆／快照模板及斷線清理；使用B的API，不操作Client TCP FD |
@@ -62,11 +62,11 @@ Logging依 [11_logging](11_logging.md) 實作，n_log.c／n_log.h由B維護；C�
 
 ## 不必等對方完成的開發方式
 
-1. B提供使用真協定的假Server，測試WELCOME、READY、固定快照、錯誤與失聯，不假裝具有真實射擊業務。
+1. B依A07交付使用真協定的loopback假Server，驗證WELCOME、READY_ACK、MATCH_START、固定快照、錯誤與失聯。命令與fixture見 [B的開發規劃第二階段](12_b_development_plan.md#第二階段-建置骨架與最小共用庫)。
 2. A先用假Server驗證單session，再做pthread、同步請求、99／100session、統計與清理。
 3. D先以C提供的快照測資顯示角色，再用假Server接上真TCP；Client畫面不依賴Room先完成。
 4. C先以固定合法輸入直接測試原引擎呼叫點，不等Worker全部完成；IPC則依B的契約接入。
-5. B先用假Room驗證跨程序路由、FD、模板填值與背壓；C依相同API完成B04真Room接線，再共同驗證。
+5. C拿到B03早期`i_ipc.h`與固定records即可驗證C03及B04 adapter。B以假Room驗證指定連線回覆及後續模板扇出，B與C再共同驗證真Room與跨Worker接線。
 6. 最後用同一版協定與函式庫整合：2人射擊→10人→50人→100人。假Server／假Room的測試不算正式百人遊戲證據。
 
 ## A 的一加九十九啟動流程
