@@ -55,7 +55,7 @@
 | B05限流與2秒request timeout | B提出，A／D審Client，C審Room，B05前 | 確認總frame／byte額度、PING、INPUT滾動上限、兩個IPC方向的無進展條件及Client的2秒請求表 |
 | B06 shutdown reason／grace／exit status | B提出，A／C／D審，B06前 | 核對SERVER_SHUTDOWN reason 1至3、`grace_ms`剩餘時間提示、重複signal及5秒起點後同步公開enum與黃金測資 |
 | B07 STATS與故障重複通知 | B、C，B07前 | 確認1秒sample、首筆baseline／counter下降、SIGCHLD與IPC EOF反序／重複，以及Room故障轉整場關閉 |
-| 百人上限與legacy四人常數策略 | C、B、D，C04前 | 決定新增DNET_MAX_PLAYERS、全域提高MAXPLAYERS，或先做完整source audit後定案。C已完成source audit：[C04盤點](12_c04_player_limit_audit.md)，建議全域提高MAXPLAYERS並逐項修正，待B、D確認 |
+| 百人上限與legacy四人常數策略 | C、B、D，C04前 | 決定新增DNET_MAX_PLAYERS、全域提高MAXPLAYERS，或先做完整source audit後定案。C已完成source audit：[C04盤點](13_c04_player_limit_audit.md)，建議全域提高MAXPLAYERS並逐項修正，待B、D確認 |
 | D2風險門檻失敗時是否暫停其他功能 | 全員，I02 | 確認是否先修到headless、兩人Server裁定射擊與假快照圖形三項成立 |
 | 四人成員、A至D角色與每日可投入時數 | 全員，I01 | 填實名／代號、角色與12月4至17日可投入時數，據此重排critical path |
 | A07早期骨架、假Server與正式整合的交付時間 | B主責，A／C／D提供自身target資料，I01 | 分別回填早期測試骨架、A／D可使用的loopback假Server、正式targets的可驗證進度與日期 |
@@ -85,7 +85,7 @@
 | C01 headless原型 | C | ACTIVE | 分支c；`i_headless.c`、`d_main.c`的`DOOM_HEADLESS`分流與`tests/c01_headless_smoke.sh`；2026-12-09於WSL Ubuntu 26.04／gcc 15.2實測：ldd無X11、無DISPLAY載入E1M1、350 tic平均35.00 Hz、原linuxxdoom仍可建置（需`-std=gnu89`）。暫用printf待A03 n_log；過渡建置待B加入server target；待主責導讀與非作者review |
 | C02 固定世界 | C | TODO | 待建立 |
 | C03 房間狀態機 | C | TODO | 待建立 |
-| C04 百人資料與生成 | C | ACTIVE | 2026-12-09完成原始碼盤點（[12_c04_player_limit_audit.md](12_c04_player_limit_audit.md)），程式尚未修改；上限策略待B、D確認 |
+| C04 百人資料與生成 | C | ACTIVE | 2026-12-09完成原始碼盤點（[13_c04_player_limit_audit.md](13_c04_player_limit_audit.md)），程式尚未修改；上限策略待B、D確認 |
 | C05 移動與碰撞 | C | TODO | 待建立 |
 | C06 射擊與生命週期 | C | TODO | 待建立 |
 | C07 百人出生 | C | TODO | 待建立 |
