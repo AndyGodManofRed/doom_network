@@ -139,6 +139,78 @@ void D_QuitNetGame (void);
 void TryRunTics (void);
 
 
+//
+// SNAPSHOT CLIENT MODE (task D01)
+//
+// In client mode the graphical program does not simulate the world.
+// The main thread applies complete player snapshots to the original
+// render objects and never runs G_Ticker/P_Ticker or the old lockstep.
+//
+// d_snapshot_t is the engine-side, host-byte-order copy of the SNAPSHOT
+// message in mine/doc/our_doom/03_protocol_v1.md. It is NOT a wire
+// format: nothing here is serialized. The network thread (task D02)
+// will fill it from the shared libdnet codec.
+//
+
+// Protocol limit. D_ApplySnapshot additionally rejects ids >= MAXPLAYERS.
+#define D_SNAP_MAX_PLAYERS	100
+
+// d_snap_player_t.flags
+#define D_SNAPF_ALIVE		1
+#define D_SNAPF_WAITING_SPAWN	2
+
+// d_snap_player_t.pose
+#define D_POSE_STAND		0
+#define D_POSE_MOVE		1
+#define D_POSE_FIRE		2
+#define D_POSE_DEAD		3
+#define D_NUMPOSES		4
+
+// d_snap_player_t.weapon_pose
+#define D_WPOSE_READY		0
+#define D_WPOSE_FIRE		1
+#define D_WPOSE_RECOVER		2
+#define D_WPOSE_HIDDEN		3
+#define D_NUMWPOSES		4
+
+typedef struct
+{
+    unsigned short	player_id;
+    unsigned short	flags;		// D_SNAPF_*
+    unsigned		life_id;	// changes on every respawn
+    fixed_t		x;
+    fixed_t		y;
+    fixed_t		z;
+    angle_t		angle;
+    unsigned short	health;		// 0..100
+    unsigned short	kills;
+    unsigned short	pose;		// D_POSE_*
+    unsigned short	pose_frame;	// index inside the pose, not a state
+    unsigned		last_processed_seq;
+    unsigned short	ammo;
+    unsigned short	weapon_pose;	// D_WPOSE_*
+
+} d_snap_player_t;
+
+typedef struct
+{
+    unsigned		server_tick;
+    unsigned short	phase;
+    unsigned short	player_count;
+    unsigned short	self_id;
+    unsigned		self_last_processed_seq;
+    d_snap_player_t	players[D_SNAP_MAX_PLAYERS];
+
+} d_snapshot_t;
+
+// True when the snapshot client replaces the local simulation.
+extern boolean	d_clientmode;
+
+// Main thread only. Validates the whole snapshot first; returns false
+// and changes nothing if any field is out of range.
+boolean D_ApplySnapshot (const d_snapshot_t* snap);
+
+
 #endif
 
 //-----------------------------------------------------------------------------
