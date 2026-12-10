@@ -21,6 +21,7 @@
 | [個人程式碼理解與報告準備](09_code_ownership_report.md) | 各人要懂到什麼程度、導讀驗收、問答與報告演練 |
 | [Server Client 與模擬分工邊界](10_team_boundaries.md) | 兩人Server、一人原DOOM Client、一人模擬與1＋99啟動；如何分開開發與交付 |
 | [Logging設計與驗收](11_logging.md) | 共用logger、事件欄位、程序／執行緒輸出、有界佇列、輪替、故障與壓測證據 |
+| [C04百人玩家上限盤點](12_c04_player_limit_audit.md) | 從4人擴到100人時，原始碼哪些地方會越界或當掉、誰負責修正 |
 
 先讀 [現有 DOOM 入門](../old_doom/README.md)，再讀範圍、架構與自己負責的模組。四位成員都應讀協定與協作規則。
 

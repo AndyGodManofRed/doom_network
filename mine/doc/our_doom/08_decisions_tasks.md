@@ -48,7 +48,7 @@
 | E1M1無法提供100個安全出生位置時的處理 | 全員，C02門檻 | 決定固定競技區、合法其他地圖或保持等待；不得重疊強制出生 |
 | RUNNING中玩家斷線後的房間行為 | 全員，C03前 | 確認其他玩家繼續、不補入，或改成結束／回LOBBY／允許補入 |
 | 多Worker的accept分配機制 | B、A，B01/B02前 | 在共享listen＋EPOLLEXCLUSIVE、SO_REUSEPORT、Master傳FD或Linux spike後選擇間定案 |
-| 百人上限與legacy四人常數策略 | C、B、D，C04前 | 決定新增DNET_MAX_PLAYERS、全域提高MAXPLAYERS，或先做完整source audit後定案 |
+| 百人上限與legacy四人常數策略 | C、B、D，C04前 | 決定新增DNET_MAX_PLAYERS、全域提高MAXPLAYERS，或先做完整source audit後定案。C已完成source audit：[C04盤點](12_c04_player_limit_audit.md)，建議全域提高MAXPLAYERS並逐項修正，待B、D確認 |
 | D2風險門檻失敗時是否暫停其他功能 | 全員，I02 | 確認是否先修到headless、兩人Server裁定射擊與假快照圖形三項成立 |
 | 四人成員、A至D角色與每日可投入時數 | 全員，I01 | 填實名／代號、角色與12月4至17日可投入時數，據此重排critical path |
 | A07早期骨架與後期整合的實際交付時間 | B主責，A／C／D提供自身target資料，I01 | 任務已移交B，先交付common／server／client／loadgen骨架，後補完整測試與採證；按12月8日實際進度回填日期 |
@@ -75,10 +75,10 @@
 | B05 心跳與背壓 | B | TODO | 待建立 |
 | B06 安全關閉 | B | TODO | 待建立 |
 | B07 Worker故障 | B | TODO | 待建立 |
-| C01 headless原型 | C | TODO | 待建立 |
+| C01 headless原型 | C | ACTIVE | 分支c；`i_headless.c`、`d_main.c`的`DOOM_HEADLESS`分流與`tests/c01_headless_smoke.sh`；2026-12-09於WSL Ubuntu 26.04／gcc 15.2實測：ldd無X11、無DISPLAY載入E1M1、350 tic平均35.00 Hz、原linuxxdoom仍可建置（需`-std=gnu89`）。暫用printf待A03 n_log；過渡建置待B加入server target；待主責導讀與非作者review |
 | C02 固定世界 | C | TODO | 待建立 |
 | C03 房間狀態機 | C | TODO | 待建立 |
-| C04 百人資料與生成 | C | TODO | 待建立 |
+| C04 百人資料與生成 | C | ACTIVE | 2026-12-09完成原始碼盤點（[12_c04_player_limit_audit.md](12_c04_player_limit_audit.md)），程式尚未修改；上限策略待B、D確認 |
 | C05 移動與碰撞 | C | TODO | 待建立 |
 | C06 射擊與生命週期 | C | TODO | 待建立 |
 | C07 百人出生 | C | TODO | 待建立 |
