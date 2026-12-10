@@ -91,7 +91,7 @@
 | C07 百人出生 | C | TODO | 待建立 |
 | C08 快照與事件 | C | TODO | 待建立 |
 | C09 模擬效能 | C | TODO | 待建立 |
-| D01 圖形原型 | D | TODO | 待建立 |
+| D01 圖形原型 | D | ACTIVE | 分支d（基準`6771953`，尚未commit）；只改`d_net.c`／`d_net.h`並新增`tests/d01_fakesnap_smoke.sh`，未動`d_main.c`／`g_game.c`／`doomdef.h`／Makefile。`-fakesnap`以內建假快照來源（測試替身，非Server）驅動兩名玩家，分流點在`D_CheckNetGame`、`TryRunTics`、`NetUpdate`，不呼叫`G_Ticker`／`P_Ticker`。2026-12-10於WSL2 Ubuntu 26.04／gcc 15.2／Xephyr 8-bit以`make CC="gcc -std=gnu17 -fpermissive"`實測smoke全數PASS：350 tic套用100份快照、`leveltime=0`、`netgame=0`、舊P2P收送0、鏈結錯誤0、life_id重生1次；非法快照19份整份拒絕；單機標題與`-warp 1 1`可啟動。同日主責D手動執行`-fakesnap -3`：方向鍵轉向與前後移動正常，看到玩家1移動、死亡、重生，HUD血量隨快照更新。待辦：約30次執行中出現2次未重現的卡住（其一與`xwd -icmap`同時）；`-timedemo demo1`在未修改基準版即因demo版本不符而segfault，T17改用啟動存活檢查；`d_net.h`新增的`d_snapshot_t`待C共審、待A01後對齊B的DTO；位置helper暫用既有`P_UnsetThingPosition`／`P_SetThingPosition`待C確認；待主責導讀與非作者review |
 | D02 執行緒與佇列 | D | TODO | 待建立 |
 | D03 握手與輸入 | D | TODO | 待建立 |
 | D04 真快照呈現 | D | TODO | 待建立 |

@@ -34,6 +34,17 @@ static const char rcsid[] = "$Id: d_net.c,v 1.3 1997/02/03 22:01:47 b1 Exp $";
 #include "doomdef.h"
 #include "doomstat.h"
 
+// D01 snapshot client
+#include <stdlib.h>
+#include <time.h>	// not unistd.h: its close() clashes with p_spec.h
+#include "m_argv.h"
+#include "m_misc.h"
+#include "p_local.h"
+#include "i_sound.h"
+#include "st_stuff.h"
+#include "hu_stuff.h"
+#include "am_map.h"
+
 #define	NCMD_EXIT		0x80000000
 #define	NCMD_RETRANSMIT		0x40000000
 #define	NCMD_SETUP		0x20000000
@@ -81,6 +92,17 @@ void D_DoAdvanceDemo (void);
  
 boolean		reboundpacket;
 doomdata_t	reboundstore;
+
+static void D_ClientCheckParms (void);
+static void D_ClientRunTics (void);
+
+// D01: true when the snapshot client replaces the local simulation.
+boolean		d_clientmode;
+
+// D01: how often the old P2P driver was really used (evidence that
+// client mode never starts the old lockstep).
+static int	legacy_sends;
+static int	legacy_gets;
 
 
 
@@ -182,6 +204,7 @@ HSendPacket
 	fprintf (debugfile,"\n");
     }
 
+    legacy_sends++;
     I_NetCmd ();
 }
 
@@ -206,6 +229,7 @@ boolean HGetPacket (void)
 	return false;
 		
     doomcom->command = CMD_GET;
+    legacy_gets++;
     I_NetCmd ();
     
     if (doomcom->remotenode == -1)
@@ -372,7 +396,12 @@ void NetUpdate (void)
     int				i,j;
     int				realstart;
     int				gameticdiv;
-    
+
+    // D01: the snapshot client samples input in D_ClientTic and has
+    // no P2P peers to send ticcmds to.
+    if (d_clientmode)
+	return;
+
     // check time
     nowtime = I_GetTime ()/ticdup;
     newtics = nowtime - gametime;
@@ -547,6 +576,604 @@ void D_ArbitrateNetStart (void)
 }
 
 //
+// SNAPSHOT CLIENT (task D01)
+//
+// The graphical program stops simulating the world. Every tic the main
+// thread reads local input, takes the newest complete snapshot (if any)
+// and copies it into the original player/mobj render objects.
+// G_Ticker and P_Ticker are never called, so there is no local movement,
+// hit detection, damage or respawn; when no snapshot arrives the last
+// state keeps being drawn.
+//
+// D01 has no TCP yet: -fakesnap enables a built-in TEST STAND-IN that
+// produces snapshots for two players. It is not a server and proves
+// nothing about the real protocol.
+//
+
+// Never run more than this many client tics per rendered frame, so a
+// long stall (wipe, window drag) is dropped instead of replayed.
+#define CLIENT_MAX_TICS_PER_FRAME	4
+
+// Same value as WEAPONTOP in p_pspr.c (private to that file).
+#define CLIENT_WEAPONTOP		(32*FRACUNIT)
+// Camera height above the floor for a dead player.
+#define CLIENT_DEADVIEWHEIGHT		(6*FRACUNIT)
+
+// pose/pose_frame -> original player states. Network numbers are never
+// used as state or sprite indexes directly.
+static const statenum_t	client_posestate[D_NUMPOSES] =
+{
+    S_PLAY, S_PLAY_RUN1, S_PLAY_ATK1, S_PLAY_DIE1
+};
+static const int	client_poseframes[D_NUMPOSES] =
+{
+    1, 4, 2, 7
+};
+
+static const statenum_t	client_wposestate[D_NUMWPOSES] =
+{
+    S_PISTOL, S_PISTOL2, S_PISTOL3, S_NULL
+};
+
+// Per-player presentation memory, main thread only.
+static unsigned	client_life[MAXPLAYERS];
+static boolean	client_lifeknown[MAXPLAYERS];
+static boolean	client_unlinked[MAXPLAYERS];	// hidden while waiting_spawn
+
+static struct
+{
+    int		tics;
+    int		droppedtics;
+    int		applied;
+    int		rejected;
+    int		unknownplayers;
+    int		linkerrors;
+    int		respawns;
+    int		ignoredactions;
+} client_stats;
+
+static int	client_ticlimit;	// -fakesnap_tics, 0 = run forever
+static boolean	client_fakesource;
+static int	client_fakebad;		// -fakesnap_bad N: corrupt every Nth
+
+
+//
+// D_ClientValidSnapshot
+// Checks every field before anything is applied.
+//
+static boolean D_ClientValidSnapshot (const d_snapshot_t* snap)
+{
+    boolean			seen[MAXPLAYERS];
+    const d_snap_player_t*	rec;
+    int				i;
+
+    if (snap->player_count > D_SNAP_MAX_PLAYERS)
+	return false;
+
+    memset (seen, 0, sizeof(seen));
+
+    for (i=0 ; i<snap->player_count ; i++)
+    {
+	rec = &snap->players[i];
+
+	// The engine arrays hold MAXPLAYERS players until C04 raises it.
+	if (rec->player_id >= MAXPLAYERS || seen[rec->player_id])
+	    return false;
+	seen[rec->player_id] = true;
+
+	if (rec->flags & ~(D_SNAPF_ALIVE|D_SNAPF_WAITING_SPAWN))
+	    return false;
+	if (rec->health > 100)
+	    return false;
+	if (rec->pose >= D_NUMPOSES
+	    || rec->pose_frame >= client_poseframes[rec->pose])
+	    return false;
+	if (rec->weapon_pose >= D_NUMWPOSES)
+	    return false;
+    }
+
+    return true;
+}
+
+
+//
+// D_ClientCheckLink
+// The mobj must be reachable from the sector it stands in, otherwise
+// the renderer would draw it in the wrong place or not at all.
+//
+static void D_ClientCheckLink (mobj_t* mo)
+{
+    mobj_t*	t;
+
+    if (mo->subsector != R_PointInSubsector (mo->x, mo->y))
+    {
+	client_stats.linkerrors++;
+	return;
+    }
+
+    for (t = mo->subsector->sector->thinglist ; t ; t = t->snext)
+	if (t == mo)
+	    return;
+
+    client_stats.linkerrors++;
+}
+
+
+//
+// D_ClientApplyPlayer
+//
+static void
+D_ClientApplyPlayer
+( const d_snap_player_t*	rec,
+  boolean			self )
+{
+    player_t*	p;
+    mobj_t*	mo;
+    state_t*	st;
+    int		id;
+    boolean	alive;
+
+    id = rec->player_id;
+    p = &players[id];
+    mo = p->mo;
+
+    // Adding and removing players at run time belongs to D04.
+    if (!playeringame[id] || !mo)
+    {
+	client_stats.unknownplayers++;
+	return;
+    }
+
+    // A new life_id is a new character: forget the corpse.
+    if (client_lifeknown[id] && client_life[id] != rec->life_id)
+	client_stats.respawns++;
+    client_life[id] = rec->life_id;
+    client_lifeknown[id] = true;
+
+    alive = (rec->flags & D_SNAPF_ALIVE) != 0;
+
+    // Unlink with the OLD coordinates, move, then link again so the
+    // sector thing list and the blockmap always match the position.
+    if (!client_unlinked[id])
+	P_UnsetThingPosition (mo);
+
+    mo->x = rec->x;
+    mo->y = rec->y;
+    mo->z = rec->z;
+    mo->angle = rec->angle;
+
+    if (rec->flags & D_SNAPF_WAITING_SPAWN)
+    {
+	// Not in the world: keep it out of every list so it is not drawn.
+	client_unlinked[id] = true;
+    }
+    else
+    {
+	P_SetThingPosition (mo);
+	client_unlinked[id] = false;
+	mo->floorz = mo->subsector->sector->floorheight;
+	mo->ceilingz = mo->subsector->sector->ceilingheight;
+	D_ClientCheckLink (mo);
+    }
+
+    // Set the picture directly. P_SetMobjState would also run the
+    // state's action function (screams, A_Fall, ...), which is
+    // simulation and must not happen on the client.
+    st = &states[client_posestate[rec->pose] + rec->pose_frame];
+    mo->state = st;
+    mo->sprite = st->sprite;
+    mo->frame = st->frame;
+    mo->tics = -1;
+
+    mo->health = rec->health;
+    p->health = rec->health;
+    p->playerstate = alive ? PST_LIVE : PST_DEAD;
+
+    if (!self)
+	return;
+
+    // Camera: fixed standing height, no local bobbing.
+    p->viewheight = alive ? VIEWHEIGHT : CLIENT_DEADVIEWHEIGHT;
+    p->viewz = mo->z + p->viewheight;
+    p->deltaviewheight = 0;
+    p->bob = 0;
+
+    // Pistol picture from the limited weapon_pose, not from p_pspr.c.
+    st = client_wposestate[rec->weapon_pose] == S_NULL
+	? NULL : &states[client_wposestate[rec->weapon_pose]];
+    p->psprites[ps_weapon].state = st;
+    p->psprites[ps_weapon].tics = -1;
+    p->psprites[ps_weapon].sx = FRACUNIT;
+    p->psprites[ps_weapon].sy = CLIENT_WEAPONTOP;
+
+    st = rec->weapon_pose == D_WPOSE_FIRE ? &states[S_PISTOLFLASH] : NULL;
+    p->psprites[ps_flash].state = st;
+    p->psprites[ps_flash].tics = -1;
+    p->psprites[ps_flash].sx = FRACUNIT;
+    p->psprites[ps_flash].sy = CLIENT_WEAPONTOP;
+    p->extralight = st ? 1 : 0;
+}
+
+
+//
+// D_ApplySnapshot
+// Main thread only.
+//
+boolean D_ApplySnapshot (const d_snapshot_t* snap)
+{
+    int		i;
+
+    if (!D_ClientValidSnapshot (snap))
+    {
+	if (!client_stats.rejected)
+	    printf ("D_ApplySnapshot: invalid snapshot rejected (tick %u)\n",
+		    snap->server_tick);
+	client_stats.rejected++;
+	return false;
+    }
+
+    for (i=0 ; i<snap->player_count ; i++)
+	D_ClientApplyPlayer (&snap->players[i],
+			     snap->players[i].player_id == snap->self_id);
+
+    client_stats.applied++;
+    return true;
+}
+
+
+//
+// FAKE SNAPSHOT SOURCE -- TEST STAND-IN, only with -fakesnap.
+//
+// Player 0 follows the local keyboard WITHOUT collision (it can walk
+// through walls: this stub is not a simulation). Player 1 repeats a
+// fixed script: walk out and back while losing health, die, disappear
+// (waiting_spawn), respawn with a new life_id, stand and fire.
+// The world advances every tic but a snapshot is produced at 10 Hz,
+// so most tics redraw the previous state.
+//
+#define FAKE_SNAPSHOT_HZ	10
+#define FAKE_CYCLE_TICS		(12*TICRATE)
+#define FAKE_WALK_TICS		(6*TICRATE)
+#define FAKE_CORPSE_TICS	(2*TICRATE)
+#define FAKE_HIDDEN_TICS	(1*TICRATE)
+// Roughly the steady speed P_Thrust reaches with ground friction.
+#define FAKE_MOVESCALE		(2048*10)
+#define FAKE_WALKSPEED		(3*FRACUNIT/2)
+
+static struct
+{
+    boolean	init;
+    int		tic;
+    int		phase;
+    fixed_t	x[2];
+    fixed_t	y[2];
+    angle_t	angle[2];
+    fixed_t	homex;
+    fixed_t	homey;
+    angle_t	homeangle;
+    int		emitted;
+} fake;
+
+static fixed_t D_FakeFloorZ (fixed_t x, fixed_t y)
+{
+    return R_PointInSubsector (x, y)->sector->floorheight;
+}
+
+// Returns true when a new snapshot was written to out.
+static boolean
+D_FakeSnapshotStep
+( const ticcmd_t*	cmd,
+  d_snapshot_t*		out )
+{
+    d_snap_player_t*	rec;
+    int			c;
+    int			t;
+    int			an;
+    int			i;
+    boolean		emit;
+
+    if (!fake.init)
+    {
+	// Start from where the level spawned the two players.
+	for (i=0 ; i<2 ; i++)
+	{
+	    fake.x[i] = players[i].mo->x;
+	    fake.y[i] = players[i].mo->y;
+	    fake.angle[i] = players[i].mo->angle;
+	}
+	fake.homex = fake.x[1];
+	fake.homey = fake.y[1];
+	fake.homeangle = fake.angle[1];
+	fake.init = true;
+	emit = true;
+    }
+    else
+    {
+	fake.tic++;
+	fake.phase += FAKE_SNAPSHOT_HZ;
+	emit = fake.phase >= TICRATE;
+	if (emit)
+	    fake.phase -= TICRATE;
+    }
+
+    // player 0: local input, no collision
+    fake.angle[0] += (angle_t)cmd->angleturn << 16;
+    an = fake.angle[0] >> ANGLETOFINESHIFT;
+    fake.x[0] += FixedMul (cmd->forwardmove*FAKE_MOVESCALE, finecosine[an]);
+    fake.y[0] += FixedMul (cmd->forwardmove*FAKE_MOVESCALE, finesine[an]);
+    an = (fake.angle[0] - ANG90) >> ANGLETOFINESHIFT;
+    fake.x[0] += FixedMul (cmd->sidemove*FAKE_MOVESCALE, finecosine[an]);
+    fake.y[0] += FixedMul (cmd->sidemove*FAKE_MOVESCALE, finesine[an]);
+
+    if (!emit)
+	return false;
+
+    c = fake.tic % FAKE_CYCLE_TICS;
+
+    memset (out, 0, sizeof(*out));
+    out->server_tick = fake.tic;
+    out->phase = 2;	// RUNNING
+    out->player_count = 2;
+    out->self_id = 0;
+
+    // player 0
+    rec = &out->players[0];
+    rec->player_id = 0;
+    rec->flags = D_SNAPF_ALIVE;
+    rec->life_id = 1;
+    rec->x = fake.x[0];
+    rec->y = fake.y[0];
+    rec->z = D_FakeFloorZ (fake.x[0], fake.y[0]);
+    rec->angle = fake.angle[0];
+    // Drops over the cycle so the HUD can be seen following snapshots.
+    t = c / (2*TICRATE);
+    rec->health = 100 - 10*(t > 5 ? 5 : t);
+    rec->pose = D_POSE_STAND;
+    rec->ammo = 65535;
+    rec->weapon_pose = (cmd->buttons & BT_ATTACK)
+	? D_WPOSE_FIRE : D_WPOSE_READY;
+
+    // player 1: scripted
+    rec = &out->players[1];
+    rec->player_id = 1;
+    rec->life_id = 1 + fake.tic/FAKE_CYCLE_TICS;
+    rec->ammo = 65535;
+    rec->weapon_pose = D_WPOSE_READY;
+
+    an = fake.homeangle >> ANGLETOFINESHIFT;
+    fake.x[1] = fake.homex;
+    fake.y[1] = fake.homey;
+    fake.angle[1] = fake.homeangle;
+
+    if (c < FAKE_WALK_TICS)
+    {
+	// out for half the time, then back
+	t = c < FAKE_WALK_TICS/2 ? c : FAKE_WALK_TICS - c;
+	fake.x[1] += FixedMul (t*FAKE_WALKSPEED, finecosine[an]);
+	fake.y[1] += FixedMul (t*FAKE_WALKSPEED, finesine[an]);
+	if (c >= FAKE_WALK_TICS/2)
+	    fake.angle[1] += ANG180;
+	rec->flags = D_SNAPF_ALIVE;
+	rec->health = 100 - 10*(c / (FAKE_WALK_TICS/10 + 1));
+	rec->pose = D_POSE_MOVE;
+	rec->pose_frame = (c/4) & 3;
+    }
+    else if (c < FAKE_WALK_TICS + FAKE_CORPSE_TICS)
+    {
+	t = (c - FAKE_WALK_TICS) / 5;
+	rec->flags = 0;
+	rec->health = 0;
+	rec->pose = D_POSE_DEAD;
+	rec->pose_frame = t > 6 ? 6 : t;
+    }
+    else if (c < FAKE_WALK_TICS + FAKE_CORPSE_TICS + FAKE_HIDDEN_TICS)
+    {
+	rec->flags = D_SNAPF_WAITING_SPAWN;
+	rec->health = 0;
+	rec->pose = D_POSE_DEAD;
+	rec->pose_frame = 6;
+    }
+    else
+    {
+	// respawned: new life, stand, then fire
+	rec->life_id++;
+	rec->flags = D_SNAPF_ALIVE;
+	rec->health = 100;
+	t = c - (FAKE_WALK_TICS + FAKE_CORPSE_TICS + FAKE_HIDDEN_TICS);
+	if (t < TICRATE)
+	    rec->pose = D_POSE_STAND;
+	else
+	{
+	    rec->pose = D_POSE_FIRE;
+	    rec->pose_frame = (c/6) & 1;
+	}
+    }
+
+    rec->x = fake.x[1];
+    rec->y = fake.y[1];
+    rec->z = D_FakeFloorZ (fake.x[1], fake.y[1]);
+    rec->angle = fake.angle[1];
+
+    // Negative test: an out-of-range pose_frame together with a far
+    // away position. The whole snapshot must be rejected, so the far
+    // position must never show up on player 1.
+    if (client_fakebad && ++fake.emitted % client_fakebad == 0)
+    {
+	rec->pose_frame = 99;
+	rec->x += 4096*FRACUNIT;
+    }
+
+    return true;
+}
+
+
+//
+// D_ClientFinish
+// Prints the evidence line for tests/d01_fakesnap_smoke.sh and exits.
+// Plain exit like the headless loop: I_Quit would also rewrite ~/.doomrc.
+//
+static void D_ClientFinish (void)
+{
+    int		i;
+
+    printf ("d01 summary: tics=%d dropped_tics=%d applied=%d rejected=%d"
+	    " unknown_players=%d link_errors=%d respawns=%d"
+	    " ignored_actions=%d leveltime=%d netgame=%d"
+	    " legacy_sends=%d legacy_gets=%d\n",
+	    client_stats.tics, client_stats.droppedtics,
+	    client_stats.applied, client_stats.rejected,
+	    client_stats.unknownplayers, client_stats.linkerrors,
+	    client_stats.respawns, client_stats.ignoredactions,
+	    leveltime, netgame, legacy_sends, legacy_gets);
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (playeringame[i] && players[i].mo)
+	    printf ("d01 player %d: x=%d y=%d z=%d health=%d life_id=%u"
+		    " state=%d\n",
+		    i,
+		    players[i].mo->x >> FRACBITS,
+		    players[i].mo->y >> FRACBITS,
+		    players[i].mo->z >> FRACBITS,
+		    players[i].health, client_life[i],
+		    (int)(players[i].mo->state - states));
+    fflush (stdout);
+
+    I_ShutdownSound ();
+    I_ShutdownGraphics ();
+    exit (0);
+}
+
+
+//
+// D_ClientTic
+// One client tic: input, newest snapshot, HUD. No G_Ticker/P_Ticker.
+//
+static void D_ClientTic (void)
+{
+    static d_snapshot_t	snap;	// about 4 KiB, keep it off the stack
+    ticcmd_t		cmd;
+    player_t*		p;
+
+    I_StartTic ();
+    D_ProcessEvents ();
+    G_BuildTiccmd (&cmd);	// D01: only the fake source reads it
+    maketic++;
+
+    // The menu may request a new game, load or save; the client cannot
+    // change the server's world, so only a screenshot is honoured.
+    if (gameaction == ga_screenshot)
+	M_ScreenShot ();
+    else if (gameaction != ga_nothing)
+	client_stats.ignoredactions++;
+    gameaction = ga_nothing;
+
+    M_Ticker ();
+
+    if (gamestate == GS_LEVEL)
+    {
+	if (client_fakesource && D_FakeSnapshotStep (&cmd, &snap))
+	    D_ApplySnapshot (&snap);
+
+	// Before the first snapshot there is still something to draw.
+	p = &players[consoleplayer];
+	if (!client_stats.applied && p->mo)
+	    p->viewz = p->mo->z + VIEWHEIGHT;
+
+	ST_Ticker ();
+	AM_Ticker ();
+	HU_Ticker ();
+    }
+
+    gametic++;
+    client_stats.tics++;
+
+    if (client_ticlimit && client_stats.tics >= client_ticlimit)
+	D_ClientFinish ();
+}
+
+
+//
+// D_ClientRunTics
+// Replaces the body of TryRunTics in client mode. Like the original it
+// runs at least one tic, but it only waits for the local clock.
+//
+static void D_ClientRunTics (void)
+{
+    static int	oldtime;
+    static int	started;
+    struct timespec	nap;
+    int		now;
+    int		counts;
+
+    now = I_GetTime ();
+    if (!started)
+    {
+	oldtime = now - 1;
+	started = true;
+    }
+
+    // Sleep in short steps until the next tic instead of spinning.
+    while (now == oldtime)
+    {
+	nap.tv_sec = 0;
+	nap.tv_nsec = 2000000;	// 2 ms
+	nanosleep (&nap, NULL);
+	now = I_GetTime ();
+    }
+
+    counts = now - oldtime;
+    oldtime = now;
+
+    if (counts > CLIENT_MAX_TICS_PER_FRAME)
+    {
+	client_stats.droppedtics += counts - CLIENT_MAX_TICS_PER_FRAME;
+	counts = CLIENT_MAX_TICS_PER_FRAME;
+    }
+
+    while (counts--)
+	D_ClientTic ();
+}
+
+
+//
+// D_ClientCheckParms
+// Called at the end of D_CheckNetGame, before the level is loaded.
+//
+static void D_ClientCheckParms (void)
+{
+    int		p;
+
+    if (!M_CheckParm ("-fakesnap"))
+	return;
+
+    if (netgame)
+	I_Error ("-fakesnap cannot be combined with -net");
+
+    d_clientmode = true;
+    client_fakesource = true;
+
+    p = M_CheckParm ("-fakesnap_tics");
+    if (p && p < myargc-1)
+	client_ticlimit = atoi (myargv[p+1]);
+
+    p = M_CheckParm ("-fakesnap_bad");
+    if (p && p < myargc-1)
+	client_fakebad = atoi (myargv[p+1]);
+    if (client_fakebad < 0)
+	client_fakebad = 0;
+
+    // Load the level directly with two players and no monsters.
+    // netgame stays false: nothing of the old P2P start-up runs.
+    autostart = true;
+    nomonsters = true;
+    playeringame[0] = playeringame[1] = true;
+
+    printf ("D_ClientCheckParms: snapshot client, FAKE source (test"
+	    " stand-in), 2 players, tic_limit=%d\n", client_ticlimit);
+}
+
+
+//
 // D_CheckNetGame
 // Works out player numbers among the net participants
 //
@@ -591,6 +1218,7 @@ void D_CheckNetGame (void)
     printf ("player %i of %i (%i nodes)\n",
 	    consoleplayer+1, doomcom->numplayers, doomcom->numnodes);
 
+    D_ClientCheckParms ();
 }
 
 
@@ -643,7 +1271,14 @@ void TryRunTics (void)
     int		availabletics;
     int		counts;
     int		numplaying;
-    
+
+    // D01: the snapshot client never waits for other nodes.
+    if (d_clientmode)
+    {
+	D_ClientRunTics ();
+	return;
+    }
+
     // get real tics		
     entertic = I_GetTime ()/ticdup;
     realtics = entertic - oldentertics;
