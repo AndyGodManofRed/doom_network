@@ -25,6 +25,8 @@
 | ADR19 | 本次安全功能討論後只加入Logging | 使用者確認新增範圍；不增加TLS、Payload加密、room／session key或Authentication，保留既有CRC。Logging實作細節是工程預設，見11_logging |
 | ADR20 | Logging留給B，B04的Room端IPC接線與遊戲DTO轉換移交C | 使用者確認；B保留共用logger、IPC傳輸／格式／佇列與Worker路由；C在d_room.*使用B的API完成真Room接線，分擔B的整合工作；任務ID與協定格式不變 |
 | ADR21 | main穩定、main-dev整合、a／b／c／d各人固定分支；Git操作先人工確認 | 使用者確認固定分支及檢查／非作者review／主責導讀門檻；本批文件與新規則先提交main為初始化特例。工程預設以具體操作批次確認、合併另外確認，長期分支以merge commit同步；其他分支建立及GitHub設定未執行 |
+| ADR22 | 同一game tick前收到多筆有效INPUT時只套用最新一筆turn | 使用者確認；被取代INPUT的turn不累加、不延後補算，每個input_seq最多套用一次並記錄被取代數量；A／C／D依同一語意實作與測試 |
+| ADR23 | 固定地圖一致性採方案A，不新增ruleset／geometry digest欄位 | 使用者確認；正式展示使用同一已驗證commit、WAD SHA-256及WELCOME episode／map，C與D以T16比較套用固定規則後的地圖摘要。這是整合驗證，不宣稱握手能自動拒絕任意不同build |
 
 工程選擇是目前可實作的共同基線，不表示使用者逐項指定。I01 review若要變更，記錄新決策、理由、受影響任務與驗收；不要只改某一支AI的prompt。
 
@@ -43,15 +45,20 @@
 | E1M1能否提供100個安全初始位置 | C，D2先估、D6實證 | 不足需提出固定場地／區域方案，不能無碰撞堆疊假裝成功 |
 | 固定門／地板兩端一致 | C、D，D2 | 摘要比對；否則補幾何同步或明確場地變更 |
 | LAN效能可否達初始目標 | 全員，D8初測 | 真實profiling，不能用AI估算代替 |
-| 同一tick多筆INPUT的turn語意 | B、C，A／D審查Client用法，A01/C05前 | 決定累積turn delta、改絕對角度或允許只取最新；同步修改協定與測試 |
-| Client／Server固定地圖規則如何驗證 | B、C、D，C02前 | 決定WAD hash加ruleset／geometry digest，或同步必要sector狀態 |
 | E1M1無法提供100個安全出生位置時的處理 | 全員，C02門檻 | 決定固定競技區、合法其他地圖或保持等待；不得重疊強制出生 |
 | RUNNING中玩家斷線後的房間行為 | 全員，C03前 | 確認其他玩家繼續、不補入，或改成結束／回LOBBY／允許補入 |
 | 多Worker的accept分配機制 | B、A，B01/B02前 | 在共享listen＋EPOLLEXCLUSIVE、SO_REUSEPORT、Master傳FD或Linux spike後選擇間定案 |
+| Master與子程序的啟動回報／控制通道 | B、C，B01控制介面凍結前 | 確認獨立控制FD的READY／FATAL格式與啟動逾時；STOP提案帶原因及同機monotonic排空期限。核對控制與資料EOF先後 |
+| IPC佇列的byte上限與最大record可送性 | B、C，B03前 | 除每方向256則外，以Linux spike決定byte cap；驗證65,556-byte `SOCK_SEQPACKET` record、socket buffer與`EMSGSIZE`行為後記錄ADR |
+| A01快照`pose_frame`對照 | B、C、D，A01介面凍結前 | 審protocol v1提案的合法序號、C匯出及D呈現，核對固定bytes與非法端點 |
+| B04加入取消、IPC EOF／queue-full隔離 | C、B，B03／B04 IPC介面凍結前 | 核對完整route、`CLIENT_GONE(session=0)`、FIFO及延遲WELCOME，確認可靠通知滿載時由EOF清理 |
+| B05限流與2秒request timeout | B提出，A／D審Client，C審Room，B05前 | 確認總frame／byte額度、PING、INPUT滾動上限、兩個IPC方向的無進展條件及Client的2秒請求表 |
+| B06 shutdown reason／grace／exit status | B提出，A／C／D審，B06前 | 核對SERVER_SHUTDOWN reason 1至3、`grace_ms`剩餘時間提示、重複signal及5秒起點後同步公開enum與黃金測資 |
+| B07 STATS與故障重複通知 | B、C，B07前 | 確認1秒sample、首筆baseline／counter下降、SIGCHLD與IPC EOF反序／重複，以及Room故障轉整場關閉 |
 | 百人上限與legacy四人常數策略 | C、B、D，C04前 | 決定新增DNET_MAX_PLAYERS、全域提高MAXPLAYERS，或先做完整source audit後定案。C已完成source audit：[C04盤點](12_c04_player_limit_audit.md)，建議全域提高MAXPLAYERS並逐項修正，待B、D確認 |
 | D2風險門檻失敗時是否暫停其他功能 | 全員，I02 | 確認是否先修到headless、兩人Server裁定射擊與假快照圖形三項成立 |
 | 四人成員、A至D角色與每日可投入時數 | 全員，I01 | 填實名／代號、角色與12月4至17日可投入時數，據此重排critical path |
-| A07早期骨架與後期整合的實際交付時間 | B主責，A／C／D提供自身target資料，I01 | 任務已移交B，先交付common／server／client／loadgen骨架，後補完整測試與採證；按12月8日實際進度回填日期 |
+| A07早期骨架、假Server與正式整合的交付時間 | B主責，A／C／D提供自身target資料，I01 | 分別回填早期測試骨架、A／D可使用的loopback假Server、正式targets的可驗證進度與日期 |
 
 ## 任務板
 

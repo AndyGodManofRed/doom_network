@@ -74,7 +74,7 @@ Server完成fork並關閉不需要的FD後，各程序才分別初始化logger�
 
 ## 有界佇列與背景 writer
 
-每個程序一個logger、最多一個writer執行緒。各業務執行緒將已複製的紀錄放入最多1024筆的有界佇列，由writer序列化、寫入、輪替與Console輸出；不得把短生命週期指標、引擎物件或Client緩衝地址交給writer延後讀取。
+每個程序一個logger、最多一個writer執行緒。各業務執行緒將已複製的紀錄放入最多1024筆的有界佇列，由writer序列化、寫入、輪替與Console輸出；不得把短生命週期指標、引擎物件或Client緩衝地址交給writer延後讀取。writer只在取出queue item與更新stats時短暫持logger mutex，實際JSON序列化、sink I/O與輪替時不得持有該鎖，避免producer、get_stats與close被慢sink連帶阻塞。
 
 producer只短暫持logger mutex，不等檔案寫入，不在持有引擎、網路send queue或IPC鎖時呼叫logger。依序號記錄本程序的enqueue順序，但跨程序log沒有全域總順序，跨程序分析依run／session／request／tick關聯。
 
@@ -86,14 +86,63 @@ producer只短暫持logger mutex，不等檔案寫入，不在持有引擎、網
 
 ## 關閉與 API 契約
 
-規劃的共用API為 `n_log_init`、`n_log_emit`、`n_log_get_stats`、`n_log_close`，置於n_log.h。實際簽名由B在A03定義，A／C／D審查；不另開一套與libdnet.a分離的logger。
+共用API置於`n_log.h`並封裝進`libdnet.a`。採opaque handle，每個程序只建立一個實例；實際header仍須由A／C／D review後凍結。
 
-- init：在fork後建立程序自己的sink／佇列／writer，可回報降級狀態。
-- emit：驗證型別與大小後複製資料，非阻塞enqueue，回報接受／抑制／掉筆；不在熱路徑做檔案I/O。
-- get_stats：提供enqueued、written、suppressed、各等級dropped與I/O失敗等數值，不能用written代替Server請求處理量。
-- close：停止接受新紀錄，有期限地排空、flush與結束writer，預設最長2秒，須落在Server既有5秒關閉預算內。
+```c
+typedef struct n_log n_log_t;
+typedef struct n_log_config n_log_config_t;
+typedef struct n_log_event n_log_event_t;
+typedef struct n_log_stats n_log_stats_t;
 
-signal handler不得寫log、取得logger鎖或join；只通知主迴圈。正常主迴圈記shutdown並關閉。若close期限已到而writer仍卡住，回報未寫完並讓程序按原關閉政策退出；不能free仍被writer使用的記憶體、強制取消持鎖執行緒或無限等待。SIGKILL／程序崩潰的尾端紀錄不保證存在。
+typedef enum
+{
+    N_LOG_OK = 0,
+    N_LOG_DEGRADED = 1,
+    N_LOG_SUPPRESSED = 2,
+    N_LOG_DROPPED = 3,
+    N_LOG_CLOSED = 4,
+    N_LOG_TIMEOUT = 5,
+    N_LOG_ERR_INVALID = -1,
+    N_LOG_ERR_NOMEM = -2,
+    N_LOG_ERR_IO = -3,
+    N_LOG_ERR_THREAD = -4,
+    N_LOG_ERR_FORKED = -5
+} n_log_result_t;
+
+void n_log_config_defaults(n_log_config_t *config);
+
+n_log_result_t n_log_init(
+    const n_log_config_t *config,
+    n_log_t **out_log);
+
+n_log_result_t n_log_emit(
+    n_log_t *log,
+    const n_log_event_t *event);
+
+n_log_result_t n_log_get_stats(
+    const n_log_t *log,
+    n_log_stats_t *out_stats);
+
+n_log_result_t n_log_close(
+    n_log_t **log,
+    uint32_t timeout_ms,
+    n_log_stats_t *out_final_stats);
+```
+
+DEGRADED表示file sink不可用但受限Console仍可工作；init只有在沒有任何安全輸出方式或核心同步資源無法建立時才完全失敗。THREAD表示mutex、condition variable或writer建立失敗；FORKED只表示在錯誤PID使用繼承handle，不取代fork後重新init的正常流程。
+
+`n_log_config_defaults`先填入完整安全預設，呼叫者再覆寫role、run ID、輸出根目錄與instance等必要值。`n_log_config_t`包含role、run ID、輸出根目錄、instance名稱、file／Console level、queue容量、每檔輪替bytes、備份數、DEBUG每秒上限與flush間隔。預設值分別遵守本文件的INFO、WARN／ERROR、1024筆、5 MiB、2份備份、100 DEBUG／秒與1秒flush。run ID、role與instance在init時複製並以白名單驗證；未先初始化、必要欄位缺少或數值超限回INVALID。
+
+`n_log_event_t`包含level、component、固定event名稱、optional欄位presence bitmask、路由／玩家／request／tick等固定寬度值、code／errno、可選reason／message及有限個`name:u64`counter。不存在的欄位由presence bitmask省略，不能用0假裝有效。event、reason、message與counter名稱在emit返回前完成長度檢查、escape需求判斷與複製；不得保留呼叫端指標。
+
+`n_log_stats_t`至少包含enqueued、written、suppressed、各level dropped、I/O失敗、rotation次數、queue目前／峰值、file bytes、降級次數與close未排空數。get_stats取得一致快照，但不把written當Server請求量。
+
+- init：只在fork完成且程序關閉無關FD後建立自己的sink／queue／writer。handle記錄owner PID；fork後子程序若誤用繼承handle，在取得mutex前回FORKED，避免碰可能不一致的鎖。
+- emit：多producer thread安全，短暫取得logger自己的鎖，複製事件後非阻塞enqueue；回報accepted、suppressed或dropped，不在熱路徑做檔案I/O，也不在持有引擎／send queue／IPC鎖時呼叫。
+- get_stats：可與producer／writer並行，回傳計數快照；STOPPING期間仍可取得統計，NULL或無效handle回INVALID，不讀已釋放記憶體。
+- close：停止接受新事件並要求writer排空，使用`CLOCK_MONOTONIC`的condition wait等待writer回報退出，只有確認退出後才join。成功時flush、釋放資源並將`*log`設為NULL；預設timeout 2秒，須落在Server總5秒預算內。
+
+close逾時時回TIMEOUT，`out_final_stats`若非NULL則取得當下快照；handle保持STOPPING且不釋放writer仍可能使用的記憶體。之後emit回CLOSED，呼叫者只能再次close或讓程序依原關閉政策退出。不得用`pthread_cancel`、free仍被writer使用的狀態或無限join。signal handler不得寫log、取得logger鎖或join，只通知主迴圈。SIGKILL／程序崩潰的尾端紀錄不保證存在。
 
 ## 敏感資料與注入防護
 

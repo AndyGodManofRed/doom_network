@@ -25,7 +25,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 
 | ID | 工作 | 依賴 | 驗收證據 |
 | --- | --- | --- | --- |
-| A04 | pthread loadgen，一名玩家一 Socket，同步加入與接收迴圈 | A03、B02 | 100 個執行緒／session，記錄 barrier 與加入結果 |
+| A04 | pthread loadgen，一名玩家一 Socket，同步加入與接收迴圈 | 單session：A03最小庫、A07假Server。百人驗收：真Server與B04，logger接入用A03完整庫 | 100個執行緒／session，記錄barrier與加入結果 |
 | A05 | 模擬行為：移動、轉向、瞄準、開火、死亡與重生反應 | A04、C06 | 只走公開協定，Server 確認互相傷害，不以直接修改 Server 假造 |
 | A06 | 統計：ACK RTT、吞吐、錯誤率、CSV、環境與Logging設定／掉筆；接入loadgen摘要 | A04、A03 logger契約 | request配對、不跨機時鐘相減；統計不依log寫入筆數計算，原始效能資料與診斷log分開 |
 | D06 | 啟動D的1個圖形Client與99個無介面session，檢查人數、執行模擬腳本、收集證據與清理自有PID；支援獨立100連線壓測 | A05、B05、D05 | 正式展示總數100、不重寫UI；雙向射擊由D與C確認，故障時不遺留子程序 |
@@ -36,14 +36,14 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | --- | --- | --- | --- |
 | A01 | 維護 `n_types.h`／`n_proto.h`、v1協定與黃金測資；先交付兩端共同使用的版本 | 規劃共識，A／C／D語意review | header／record大小與CRC一致，Client不需知道Room／IPC私有型別 |
 | A02 | 完成共用stream decoder／encoder與負向測試 | A01 | 逐byte、合包、最大值、錯誤長度與CRC測試；A／D連結同一實作 |
-| A03 | 共用Socket、send queue、時間、WAD hash與n_log.c／n_log.h封裝成libdnet.a；Logging依11_logging規格 | A02；logger本身可先依穩定API開發 | 三個產物同一庫；logger分程序檔案／有界writer／JSONL／限流輪替／失敗降級／截止關閉皆有測試；無遊戲邏輯 |
-| A07 | 整合原Makefile與config；先交付common／server／client／loadgen target骨架，後補完整測試與交付命令 | 早期A01，完成時A03及各模組來源清單 | B整合建置；A／C／D提交自身編譯需求，物件分離、不假成功 |
+| A03 | `libdnet.a`先交付codec／CRC／time／hash／sendq，再加入`n_log` | 最小庫用A02；logger可依穩定API獨立開發 | 三種consumer用同版archive，完整版本通過T19，庫無遊戲邏輯 |
+| A07 | 整合原Makefile與config；早期測試骨架、假Server fixture、正式client／server／loadgen targets分批交付 | 測試骨架用A01，假Server用A03最小庫，正式整合另需完整庫及各模組來源清單 | 假Server可獨立提供A／D互通。正式建置各target物件分離且可乾淨重建 |
 | B01 | Master、fork、監聽與設定、FD 擁有權 | 無 | Master＋4 Worker＋Room PID 可見，無不必要 FD 繼承 |
-| B02 | Worker accept／epoll、framing、最小假房間接線 | A02、B01 | 多條 TCP 可來回，假房間清楚標示且可由真房間替換 |
-| B03 | UDS seqpacket、路由generation、私有IPC格式／收送／有界佇列API、斷線通知與Worker端回覆／快照扇出；公開frame填session／self並重算CRC | B01、A01 | 跨程序訊息、錯誤長度、舊generation、EOF清理；固定模板可正確送到各Client，供C接入真Room |
-| B05 | 心跳、握手／frame timeout、流量限制、慢接收背壓 | A03、B04 | 異常連線被隔離，其他連線持續前進 |
-| B06 | SIGINT／SIGTERM、安全關閉、waitpid與IPC FD清理；主迴圈停止logger並排空 | B03、A03 logger契約 | Server總5秒關閉預算包含logger最長2秒；signal handler不寫log／join，無zombie且Port可重用 |
-| B07 | Worker 故障隔離與統計上報 | B04、B05 | 單 Worker 結束後僅其玩家離線，其他 Worker／Room 繼續 |
+| B02 | Worker accept／epoll、framing、連線狀態與假Room接線 | 連線表／event loop用B01、A02、A03 sendq、B03 IPC傳輸。假Room驗收另需B03指定連線回覆 | 至少兩個Worker以正式TCP codec與IPC往返。假Room可替換成真Room |
+| B03 | IPC標頭／傳輸、指定連線回覆、跨Worker廣播三批，含generation、斷線、session／self與CRC | 標頭用A01，傳輸用B01 socketpair規則，指定回覆用B02連線表，廣播用通過假Room往返的Worker | C先拿到可編譯的標頭與固定records。指定回覆驗舊generation／加入取消，最終驗廣播模板 |
+| B05 | 心跳、握手／frame timeout、per-connection流量限制、TCP／IPC背壓 | 早期timeout／queue slice：B02、B03、A03 time／sendq；最終真Room驗收：B04 | 3秒HELLO／frame、6秒活動、slowloris、持續超額與慢接收端只隔離正確範圍；同Worker其他Client與Room tick持續前進 |
+| B06 | SIGINT／SIGTERM、安全關閉、waitpid與IPC FD清理；主迴圈停止logger並排空 | 早期Master／stub child：B01至B03、A03 logger；最終：B04的STOP處理 | Server總5秒包含Client grace、logger最長2秒及TERM／KILL升級；重複signal仍無zombie、殘留FD且Port可重用 |
+| B07 | Worker故障隔離、Room故障整場關閉與STATS上報 | B04、B05、B06 | 單Worker結束後僅其玩家離線且其他玩家至少30秒持續前進；Room退出觸發全場5秒關閉；STATS差量不下溢 |
 
 ## C 的任務
 
@@ -51,7 +51,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | --- | --- | --- | --- |
 | C01 | 直接修改原初始化與tic呼叫點，做headless spike；必要stub置於同目錄 | 無 | 使用原WAD／模擬，無DISPLAY可載圖，不連X11／音效，35 Hz可量測 |
 | C02 | 固定地圖幾何與規則；判斷 E1M1 空間可用性 | C01 | 兩端幾何摘要可比對；停用道具／怪物／機關，確定出生策略 |
-| C03 | Room state machine、session 與玩家 slot、READY／倒數 | B03、A01 | 容量100、倒數取消、錯誤時機、WAD mismatch 皆可重現 |
+| C03 | Room state machine、session 與玩家slot、READY／倒數 | A01、B03早期標頭與固定測資；真IPC整合歸B04 | 容量100、倒數取消、錯誤時機、WAD mismatch皆可用固定DTO重現 |
 | B04 | Room端IPC接線：在d_room.*以B的API分派CLIENT_FRAME／CLIENT_GONE／STATS／STOP，對接room_on_*及原模擬；將遊戲DTO轉成TO_CLIENT／ROOM_BROADCAST回覆與模板 | B02、B03、C03、C08；可先用固定DTO測資接線 | C主責、B審查；不同Worker玩家共享真Room，加入／輸入／快照／斷線可追蹤；session／self由B的Worker填寫且結果正確，Room不操作Client TCP FD |
 | C04 | 安全擴充玩家資料、顏色與生成 API | C01 | 無旗標污染、ID不借用 thing type、不越界訪問四人名稱 |
 | C05 | 35 Hz 輸入套用、牆面與玩家碰撞、無輸入逾時歸零 | C02、C04 | turn 不重複套用；非法位置／速度不被採納 |
@@ -65,7 +65,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | ID | 工作 | 依賴 | 驗收證據 |
 | --- | --- | --- | --- |
 | D01 | 原單機基線；直接修改 `d_net.c` 與原圖形迴圈，以假快照顯示兩玩家 | 無；C 提供位置 helper 契約 | 原linuxxdoom可移動顯示兩角色，不啟用舊lockstep |
-| D02 | 修改原 `i_net.c` 增加TCP／pthread／有界佇列與退出，原迴圈透過hook交換輸入 | A03、D01 | 主執行緒唯一碰 DOOM／X11；無資料競爭、可正常退出 |
+| D02 | 修改原 `i_net.c` 增加TCP／pthread／有界佇列與退出，原迴圈透過hook交換輸入 | D01、A03最小庫與A07假Server可做早期互通，logger接入用A03完整庫 | 主執行緒唯一碰 DOOM／X11；無資料競爭、可正常退出 |
 | D03 | 真實 WELCOME／READY／START、相機與本地輸入封包 | D02、B04 | 與模擬端同協定，載入正確 WAD／map |
 | D04 | 快照套用、玩家新增／移除、life_id、姿態、HUD／手槍 | D03、C08 | 自己血量與遠端角色結果一致，移動不破壞 sector／blockmap |
 | D05 | 顯示上限、屍體清理、100人視角與渲染 profiling | D04、C07 | 無 sprite overflow 導致的不明角色消失；記錄 FPS 與視角 |
@@ -87,12 +87,15 @@ I02可以先在原檔案的修改呼叫點使用固定測資驗證，不等待�
 以下列主要整合路徑，完整前置條件以任務表為準。B04現由C主責，完整驗收需要C08的真快照；早期可用固定DTO驗證IPC接線，不把測資當作真遊戲結果。
 
 ```text
-A01 → A02 → A03 → A04 → A05 → A06
-B01／A02 → B02；B01／A01 → B03 → C03
+A01 → A02 → A03最小庫 → A07假Server → A04／D02早期互通
+A01 → B03 IPC標頭／固定測資 → C03／B04 adapter早期測試
+B01 socketpair規則／B03早期標頭 → B03 IPC傳輸
+B01／A02／A03 sendq／B03 IPC傳輸 → B02連線表 → B03指定連線回覆 → B02假Room驗收 → B03廣播扇出
 C01 → C02／C04 → C05 → C06 → C07／C08 → C09
-B02／B03／C03／C08 → B04(C) → B05／B07
-A03／B03 → B06
-A03／D01 → D02；D02／B04 → D03 → D04 → D05
+B02／B03／A03 time／sendq → B05早期timeout／背壓；B02／B03／C03／C08 → B04(C) → B05最終驗收
+B01至B03／A03 logger → B06早期stub驗證；B04 → B06最終STOP驗收
+B04／B05／B06 → B07
+D01／A03最小庫／A07假Server → D02；D02／B04 → D03 → D04 → D05
 C08 → D04；A05／B05／D05 → D06(A)
 ```
 

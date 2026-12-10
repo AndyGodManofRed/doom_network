@@ -8,29 +8,32 @@
 | --- | --- | --- | --- |
 | T01 | 協定黃金測資與 CRC | 固定bytes可跨模組一致解碼，CRC標準測值正確；A／D使用B交付的同一codec | B，A／D交叉驗證 |
 | T02 | TCP 分片／合包／短寫 | 逐 byte、任意切分、多包合讀、EAGAIN／EINTR、部分 send 均不遺失或重複 frame | A、B |
-| T03 | 惡意格式 | 長度0／23／超上限、截斷、錯誤 CRC／version／opcode／Body、錯誤session均被有界拒絕，不崩潰 | A、B |
-| T04 | 多程序與 IPC | 6個服務PID，至少兩個Worker真正處理玩家；加入、輸入、快照通過IPC；B驗證傳輸／路由，C驗證B04的Room分派與遊戲DTO轉換 | B、C |
+| T03 | 格式與外層容量 | 65,536-byte合成frame通過外層後由Body decoder拒絕，65,537在Header階段拒絕；另驗證截斷、錯誤CRC／version／opcode／session與越界pose_frame | A、B |
+| T04 | 多程序與 IPC | 6個服務PID，至少兩個Worker真正處理玩家。延遲WELCOME並先斷線或逾時後，名額回收且新generation可用。加入、PING、輸入、快照經真Room，IPC高負載時記錄tick遲到及恢復情形 | B、C |
 | T05 | 房間狀態機 | expected可設2／10／100；READY 即時 ACK；未滿不開戰，倒數離線取消 | C |
 | T06 | 100模擬玩家同步加入 | 100條獨立 TCP，同步 HELLO，100個不同 session／player；記錄實際發送窗口 | A |
 | T07 | 第101人與進行中加入 | LOBBY滿員回 ROOM_FULL；RUNNING回 MATCH_IN_PROGRESS，不影響既有玩家 | A、C |
 | T08 | 兩人射擊正確性 | 移動合法、牆擋子彈、射速限制、扣血、死亡、3秒安全重生與擊殺更新 | C |
 | T09 | 圖形與模擬互射 | 人能殺bot，bot能殺人，事件／快照／HUD一致；無本地第二次傷害 | C、D |
 | T10 | 1＋99持續負載 | 同房100 session，雙向資料持續，無崩潰與無界記憶體增長 | 全員 |
-| T11 | 慢接收端 | 一個 Client 暫停讀取，佇列受限後被隔離，其他玩家繼續 | B |
-| T12 | 心跳／半包超時 | 停止活動或只送部分Header後停止，6秒失聯／3秒frame timeout在合理排程誤差內生效 | B |
-| T13 | Worker異常結束 | 其session被Room清除，其餘Worker玩家繼續；無幽靈玩家／舊generation誤路由 | B、C |
-| T14 | SIGINT安全關閉 | 5秒內正常清理，程序回收，無 zombie／殘留FD，能重新啟動同Port | B |
+| T11 | 慢接收端與背壓 | 慢讀只隔離該Client，同Worker的正常Client仍前進。Worker→Room在高低水位暫停／恢復，有送出進展時維持排空，兩個IPC方向另驗證2秒無任何完整record送出才觸發無進展隔離，可靠record滿仍立即處理 | B |
+| T12 | 心跳／HELLO／半包／限流 | accept後3秒未HELLO、首byte後3秒未完成frame、6秒無admitted frame均移除。已完成舊frame同批接新半包時重新起算。分別驗證INPUT的70筆上限、總frame／總byte限額及A／D正常流量 | B，A／D驗證正常流量 |
+| T13 | Worker異常結束 | SIGKILL一個有ACTIVE玩家的Worker；Master回收、Room只清其session，其餘Worker玩家至少30秒持續收到ACK／遞增snapshot；無幽靈玩家／舊generation誤路由 | B、C |
+| T14 | SIGINT／SIGTERM安全關閉 | 從Master接受首次關閉請求起算，單次／重複signal、child忽略STOP、logger阻塞皆在總5秒內走完清理及必要升級。無zombie或殘留FD，同Port可再啟動，exit status符合原因 | B |
 | T15 | 原引擎不同target | Server使用修改後的原模擬且無DISPLAY可運作、不連X11；原linuxxdoom可開畫面並以-connect連線，沒有另一套遊戲引擎 | C、D |
-| T16 | 同版資源與幾何 | WAD不一致被拒絕，固定map幾何摘要一致，無穿門／錯誤遮擋 | C、D |
+| T16 | 同版資源與幾何 | 使用同一已驗證commit；WAD不一致被拒絕；Server與圖形Client的固定map摘要完全一致，無穿門／錯誤遮擋 | C、D |
 | T17 | 舊單機回歸 | 舊建置方式通過，原單機可啟動；已知舊問題明確註記 | C、D |
 | T18 | 個人程式碼理解 | 四人各自在實際原碼中追主流程、解釋結構與資源／異常處理、重現測試並接受另一人問答；記錄未解缺口 | 全員 |
 | T19 | Logging | 共用API、合法JSONL、欄位關聯、fork後初始化、每程序獨立檔案、100pthread安全、抽樣／溢位／輪替／寫入失敗與截止關閉；依Logging文件驗收 | B主責，共同驗證各模組接入 |
+| T20 | Room異常結束 | 分別驗證STOP先到及Room資料EOF先到。STOP在期限內送達、Client正常讀取且TCP queue可用時，核對SERVER_SHUTDOWN原因為ROOM_FAILED。另注入控制失敗與慢讀，驗證有界EOF。自Master確認Room故障起5秒內全部回收 | B、C |
 
-測試分工：B維護common／logger／Server基礎／IPC傳輸與Worker路由測試，C維護Room端IPC接線／遊戲DTO轉換（B04）及遊戲模擬測試，D維護圖形Client／執行緒與快照測試，A維護loadgen、負載、展示啟動與清理測試。T04由B、C共同確認；T19仍由B主責，各人驗證自身Logging接入。跨模組測試共同確認，不能由負載腳本主責代替其他人理解實作。
+測試分工：B維護common／logger／Server基礎／IPC傳輸與Worker路由測試，C維護Room端IPC接線／遊戲DTO轉換（B04）及遊戲模擬測試，D維護圖形Client／執行緒與快照測試，A維護loadgen、負載、展示啟動與清理測試。T04、T13及T20由B、C共同確認；T19仍由B主責，各人驗證自身Logging接入。跨模組測試共同確認，不能由負載腳本主責代替其他人理解實作。
 
 Logging測試見 [詳細規格](11_logging.md)。測試使用可控制的滿佇列／失敗sink／阻塞sink注入，不用填滿真實系統磁碟或破壞其他測試資料。只用測試暫存目錄驗證輪替，既有run證據不被測試刪除。
 
 CRC 只偵測傳輸／封裝錯誤，不證明對抗攻擊者。測試程序可產生故意錯誤的 CRC，但不能把測試結果描述成已完成加密或安全認證。
+
+T16採固定展示版本方案，不增加網路geometry digest。C提供共同的地圖摘要定義或helper，Server headless與D的圖形Client在載入同一episode／map並套用固定規則後，各自輸出map ID、vertices／linedefs／sectors數量、固定門狀態及停用的switch／lift／exit／傷害地板等決定性資料。兩份摘要必須完全一致；不一致時測試失敗並停止採用該build。證據同時記錄commit、WAD SHA-256、map與設定。這是整合驗證，不宣稱握手能自動偵測任意不同版本Client。
 
 ## 壓測流程
 
@@ -82,6 +85,8 @@ A撰寫啟動器，以D交付的CLI啟動原linuxxdoom，確認圖形端真正�
 ## 預計測試命令介面
 
 下列命令由B整合建置與Server、D提供圖形Client、A提供loadgen與啟動器；目前尚未實作，不能當成功結果：
+
+A／D的早期TCP互通用 `make -C linuxdoom-1.10 test-mock-server`。個別客戶端可使用 [A07假Server的啟動命令](12_b_development_plan.md#第二階段-建置骨架與最小共用庫)，正式整合採以下入口。
 
 ```bash
 make -C linuxdoom-1.10 all

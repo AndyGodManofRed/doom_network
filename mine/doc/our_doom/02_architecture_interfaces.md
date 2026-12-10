@@ -41,7 +41,7 @@ Logging另由共用n_log提供每程序最多一個背景writer執行緒與有�
 3. Worker 驗證 Client frame，將加入或操作經 IPC 送到 Room。Room 成功配置 session 後，回到原 Worker，再發 WELCOME。
 4. Room 以 `CLOCK_MONOTONIC` 排程 35 Hz 模擬，累積相位產生 10 Hz 快照；35 與 10 不整除，不用固定每 3 tic 當作 10 Hz。
 5. 每個快照只送給各 Worker 一次，由 Worker 對自己的 Client 扇出。不得在 Room 中逐一阻塞等待 100 個 Client。
-6. Master 收到 SIGINT／SIGTERM 後停止新加入，通知程序停止，讓 Worker 有界限地送出 SERVER_SHUTDOWN 並關閉 FD；等候子程序退出並回收。超過 5 秒的子程序再分階段終止。
+6. Master 主迴圈首次接受 SIGINT／SIGTERM 關閉請求或判定 Room 故障時，以 `CLOCK_MONOTONIC` 記錄 `t0`，停止新加入並通知子程序。Worker 在排空期限內盡力送 SERVER_SHUTDOWN。Master 在 `t0` 後 5 秒內完成排空、必要的分階段終止、回收與 logger 關閉。時間線依 [B06 規劃](12_b_development_plan.md#b06五秒安全關閉)。
 
 signal handler 只設旗標或寫 self-pipe，不在 handler 中做 logging、free 或等待。Master 用 `waitpid` 回收子程序，不遺留 zombie。
 
@@ -56,11 +56,13 @@ B擁有i_ipc.*的IPC格式／編解碼／非阻塞收送與有界佇列，以及
 | IPC 類型 | 方向 | Body 與作用 |
 | --- | --- | --- |
 | CLIENT_FRAME，type=1 | Worker → Room | 已通過基本 framing／CRC 的公開 frame；Room 再做 session 與業務驗證 |
-| CLIENT_GONE，type=2 | Worker → Room | session_id:u32、reason:u16、reserved:u16 |
+| CLIENT_GONE，type=2 | Worker → Room | session_id:u32、reason:u16、reserved:u16。加入取消提案允許session尚未知時送0，以完整route取消 |
 | TO_CLIENT，type=3 | Room → Worker | 路由指定的一個完整公開 frame |
 | ROOM_BROADCAST，type=4 | Room → Worker | 廣播 frame 模板；Worker 對每個 Client 填 Header session 與必要的 self 欄位，再重新計算 CRC |
 | STATS，type=5 | Worker → Room | connections:u32、rx_frames:u64、tx_frames:u64、queued_bytes:u64 的當前值；Room 用rx／tx累計差量彙總，connections／queued_bytes則直接取目前值 |
-| STOP，type=6 | Master 控制路徑 → 子程序 | 無Body；Master 以獨立控制FD送同格式IPC喚醒主迴圈，不得混用其他Worker的socketpair寫端 |
+| STOP，type=6 | Master 控制路徑 → 子程序 | B／C待審的12-byte Body：`reason:u16, reserved:u16, drain_deadline_ns:u64`。獨立控制FD承載同格式IPC，期限為同機的monotonic絕對時間 |
+
+加入取消提案由B／C在IPC介面審查時定案。HELLO成功排入IPC後，若Client斷線或等加入回覆逾時，仍在運作的Worker依同一資料channel的FIFO送`CLIENT_GONE`。若session未知，Room只按`worker_id + connection_id + generation`完整比對取消。已知session則另比對session值。Room沒有配置、已清理或route不符時不動任何玩家。可靠通知無法入列時關閉該channel，由Room依Worker EOF清理。延遲的WELCOME由Worker按原route丟棄。
 
 Room 的 player ID 與 session ID 分別配置，不使用 Client FD 當玩家 ID。Worker IPC 中斷時，Room 立即清除該 Worker 的 session；其他 Worker 玩家仍可繼續。Master 第一版不自動重啟 Worker，記錄失敗並保持其他程序服務；Room 崩潰則停止整場，不能假裝世界已恢復。
 
