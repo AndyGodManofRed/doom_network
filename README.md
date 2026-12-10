@@ -2,7 +2,7 @@
 
 把 Linux DOOM 1.10 改造成 Client/Server 射擊服務。目標是讓 100 名玩家進入同一個房間：正式展示時有 1 個圖形客戶端，另外 99 個是模擬客戶端，由伺服器判定移動、射擊、傷害、死亡與重生。
 
-> **目前狀態：規劃階段。** 這個 repo 目前只有原版 Linux DOOM（含本地 64-bit 相容性修改）和規劃文件。百人 Server、Client、IPC、協定函式庫、loadgen 與 Logging **都還沒實作**。文件裡出現的命令、API 和效能目標都是規劃內容，不能當成已經可以使用的功能。
+> **目前狀態：開發初期。** 這個 repo 有原版 Linux DOOM（含本地 64-bit 相容性修改）、規劃文件，以及 C01 headless 原型（不開視窗、不開音效，以 35 Hz 推進世界；尚在 review，用 `linuxdoom-1.10/tests/c01_headless_smoke.sh` 建置與驗證）。百人 Server、Client、IPC、協定函式庫、loadgen 與 Logging **都還沒實作**。文件裡出現的其他命令、API 和效能目標都是規劃內容，不能當成已經可以使用的功能；各任務實際狀態以[任務板](mine/doc/our_doom/08_decisions_tasks.md)為準。
 
 ## 專案一覽
 
@@ -19,17 +19,7 @@
 
 1. [現有 DOOM 入門](mine/doc/old_doom/README.md)：原版的運作方式，以及 4 人 P2P 多人連線。
 2. [改寫規劃總覽](mine/doc/our_doom/README.md)：目標、閱讀順序與分工。
-3. 接著依角色閱讀：
-
-| 你要做的事 | 必讀 |
-| --- | --- |
-| 任何實作 | [範圍與驗收](mine/doc/our_doom/01_scope_acceptance.md)、[架構與介面](mine/doc/our_doom/02_architecture_interfaces.md)、[工作分解](mine/doc/our_doom/05_work_breakdown.md)中自己負責的任務 |
-| 網路、協定、IPC | 以上文件，再加上 [協定 v1](mine/doc/our_doom/03_protocol_v1.md) |
-| 引擎、Room、圖形 Client | 以上文件，再加上 [DOOM 改寫路線](mine/doc/our_doom/04_doom_integration.md) |
-| 跨組交付與測試替身 | [分工邊界](mine/doc/our_doom/10_team_boundaries.md) |
-| Git 操作、使用 AI | [AGENTS.md](AGENTS.md)、[協作流程](mine/doc/our_doom/07_ai_collaboration.md) |
-| 查看狀態與決策 | [決策與任務板](mine/doc/our_doom/08_decisions_tasks.md) |
-| 準備報告 | [程式碼理解與報告準備](mine/doc/our_doom/09_code_ownership_report.md)、[測試與交付](mine/doc/our_doom/06_test_delivery.md) |
+3. 依角色該讀哪些文件，見[改寫規劃總覽](mine/doc/our_doom/README.md)的文件清單與閱讀順序。
 
 ## 目錄結構
 
@@ -60,15 +50,9 @@ A 至 D 是角色代號，姓名還沒填。正式交付前要填上實際姓名
 - Server 由 B、C 兩人負責。A 啟動的是 D 寫的圖形程式，A 不另寫圖形 Client。
 - 任務 ID 的字首不代表目前負責人：A01、A02、A03、A07 由 B 負責，B04 由 C 負責，D06 由 A 負責。以[任務板](mine/doc/our_doom/08_decisions_tasks.md)為準。
 
-## 重要時程
+## 時程與完成標準
 
-| 日期 | 目標 |
-| --- | --- |
-| 12-13 | 停止新增功能（feature freeze） |
-| 12-14 | 驗證穩定版本 |
-| 12-15 | 個人程式碼導讀 |
-| 12-16 至 12-17 | 報告演練 |
-| 12-18 | 10 分鐘報告 |
+每日排程見[工作分解](mine/doc/our_doom/05_work_breakdown.md)。
 
 每位成員都必須能解釋自己負責的程式：主要呼叫流程、資料結構、OS 機制、資源清理，以及錯誤處理。只有測試通過還不能把任務標成 DONE。
 
@@ -80,7 +64,7 @@ main（穩定版）  ←  main-dev（整合）  ←  a / b / c / d（每人固�
 
 - 日常工作在自己角色的分支上進行，PR 方向是 `a|b|c|d → main-dev → main`。不要直接 commit 到 `main` 或 `main-dev`。
 - 建立分支、commit、push、開 PR 之前，要先讓人確認具體操作。合併需要通過檢查、至少一位非作者的組員 review，以及負責人的程式導讀。
-- 目前遠端只有 `main`；`main-dev` 和 `a`／`b`／`c`／`d` 分支還沒建立，也還沒設定 branch protection。
+- 遠端已建立 `main`、`main-dev`、`b`、`c`；`a`、`d` 尚未建立，也還沒設定 branch protection。
 
 ## 建置與執行原版 DOOM（Linux）
 
