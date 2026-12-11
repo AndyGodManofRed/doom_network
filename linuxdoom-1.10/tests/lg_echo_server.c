@@ -1,16 +1,7 @@
 /*
- * lg_echo_server.c - TEMPORARY test double for the loadgen skeleton.
- *
- * A poll()-based TCP echo server: every byte a client sends is sent back
- * unchanged.  It is NOT the DOOM server and does not speak DNET; it only
- * exists so the loadgen threads, barriers, timeouts and statistics can be
- * exercised before B's A07 mock server exists.  Remove it then.
- *
- *   lg_echo_server [--bind ADDR] [--port PORT] [--max-clients N]
- *
- * --max-clients closes every connection beyond N right after accept(),
- * which lets the loadgen's join-failure accounting be tested.
- * Prints "ECHO_READY port=P" once listening.  SIGINT/SIGTERM exit.
+ * lg_echo_server.c - TEMPORARY echo server for the loadgen skeleton (not DNET).
+ * Usage: lg_echo_server [--bind ADDR] [--port PORT] [--max-clients N]
+ * Connections beyond --max-clients are closed right after accept().
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>

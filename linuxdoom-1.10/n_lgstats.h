@@ -1,16 +1,9 @@
 /*
  * n_lgstats.h - loadgen statistics (task A06)
  *
- * Every request the loadgen sends ends up as exactly one sample:
- * answered (OK), timed out, failed because the connection broke, or
- * still unanswered when the run was interrupted.  Nothing is dropped
- * silently, so "sent" always equals ok + timeout + error + unanswered.
- *
- * Each session thread owns one lgs_thread_t and is the only writer of
- * its sample array.  The counters are atomics so the main thread can
- * print a live line every second without locks.  Percentiles are
- * computed once at the end from the raw samples of all threads merged
- * together (nearest-rank method), never by averaging per-thread values.
+ * Every request becomes one sample, so sent = ok + timeout + error + unanswered.
+ * One lgs_thread_t per thread; counters are atomic for the live line.
+ * Percentiles use all raw samples merged (nearest rank).
  */
 #ifndef N_LGSTATS_H
 #define N_LGSTATS_H

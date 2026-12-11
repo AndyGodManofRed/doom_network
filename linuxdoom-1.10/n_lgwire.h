@@ -1,17 +1,8 @@
 /*
  * n_lgwire.h - request/reply framing used by the loadgen threads
  *
- * TEMPORARY TEST DOUBLE.  This is NOT the DNET protocol v1.  It lets the
- * loadgen thread, barrier, timeout and statistics code (A04/A06) run
- * against tests/lg_echo_server.c before B delivers libdnet.a (A01-A03).
- *
- * The interface mirrors the planned dnet_decoder_feed / dnet_decoder_next
- * shape on purpose: when libdnet.a exists, n_lgwire_echo.c is deleted and
- * the loadgen calls dnet_encode_frame / dnet_decoder_* instead.  No DNET
- * header, opcode or CRC is reimplemented here.
- *
- * Echo record (16 bytes, network byte order):
- *   magic "LGEC" | kind u32 | seq u32 | client u32
+ * TEMPORARY, not DNET.  Replaced by libdnet.a (same feed/next shape).
+ * Record: "LGEC" | kind u32 | seq u32 | client u32 (big endian).
  */
 #ifndef N_LGWIRE_H
 #define N_LGWIRE_H

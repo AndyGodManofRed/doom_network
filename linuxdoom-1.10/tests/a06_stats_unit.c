@@ -1,10 +1,5 @@
 /*
- * a06_stats_unit.c - unit test for n_lgstats (task A06)
- *
- * Checks the percentile method, the measurement window, that failed
- * requests are counted but kept out of the RTT percentiles, that a
- * full sample buffer is reported instead of hidden, and the CSV files.
- * Built and run by tests/a06_stats_test.sh.
+ * a06_stats_unit.c - unit test for n_lgstats (A06).
  */
 #include "../n_lgstats.h"
 

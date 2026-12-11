@@ -1,28 +1,11 @@
 /*
  * n_loadgen.c - doom-loadgen: pthread load generator (tasks A04 / A06)
  *
- * One pthread = one simulated player = one TCP socket.  No socket is
- * shared between threads.
+ * One thread = one player = one TCP socket.
+ * Barriers: go (send HELLO together) -> joined -> start (common t0).
+ * Then each thread sends INPUT at --rate Hz and matches replies by seq.
  *
- *   1. every thread connects (mode hello) or waits (mode connect)
- *   2. barrier "go": all threads are released together and send HELLO;
- *      each thread records the exact time it called send()
- *   3. barrier "joined": everybody has a join result
- *   4. barrier "start": the main thread has set the common time origin
- *   5. steady state: each thread sends INPUT at --rate Hz, matches every
- *      reply to its request by sequence number, and times out requests
- *      that get no reply within --timeout-ms
- *
- * The main thread prints one progress line per second and, at the end,
- * writes env.txt, joins.csv, samples.csv, per_second.csv, summary.txt
- * and summary.csv into the output directory.
- *
- * SKELETON: the wire format is the temporary echo test double from
- * n_lgwire.h (run against tests/lg_echo_server.c).  It is not the DNET
- * protocol.  When libdnet.a is available the three wire calls below
- * (lgw_encode / lgw_feed / lgw_next) are replaced by the dnet codec and
- * the HELLO / READY / INPUT bodies; the thread, timing and statistics
- * code stays the same.  Bot behaviour (A05) is not written yet.
+ * Skeleton: uses the echo wire from n_lgwire.h, not DNET yet.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -66,7 +49,7 @@ static const char *join_names[] = { "not_tried", "ok", "connect_failed",
     "closed_by_peer", "timeout", "bad_reply", "send_failed" };
 
 typedef struct {
-    const char *host, *port, *out;
+    const char *host, *port, *out, *wad;
     unsigned clients, seed;
     double duration_s, warmup_s, hz;
     uint32_t timeout_ms, join_timeout_ms;
@@ -458,6 +441,7 @@ static void write_env(FILE *f, int argc, char **argv, const char *started)
     fprintf(f, "cpu           %s\n", cpu);
     fprintf(f, "cpus_online   %ld\n", sysconf(_SC_NPROCESSORS_ONLN));
     fprintf(f, "memory        %s\n", mem);
+    fprintf(f, "wad           %s\n", g_opt.wad ? g_opt.wad : "(not given)");
     fprintf(f, "target        %s:%s%s\n", g_opt.host, g_opt.port,
             ntohl(g_addr.sin_addr.s_addr) >> 24 == 127
             ? " (loopback: loadgen and server share this machine)" : "");
@@ -483,6 +467,7 @@ static void usage(FILE *f)
 "                       connect: release connect() together  (hello)\n"
 "  --seed N             fixed seed for reproducible runs (1)\n"
 "  --out DIR            output directory (artifacts/loadgen-<time>-<pid>)\n"
+"  --wad FILE           WAD the server uses (checked readable; SHA-256 in HELLO later)\n"
 "transport: %s\n", LG_MAX_CLIENTS, LG_TRANSPORT);
 }
 
@@ -500,10 +485,11 @@ static int parse_args(int argc, char **argv)
         { "sync", required_argument, 0, 'm' },
         { "seed", required_argument, 0, 's' },
         { "out", required_argument, 0, 'o' },
+        { "wad", required_argument, 0, 'W' },
         { "help", no_argument, 0, '?' },
         { 0, 0, 0, 0 }
     };
-    g_opt = (opts_t){ "127.0.0.1", "55029", NULL, 100, 1, 300.0, 10.0, 35.0,
+    g_opt = (opts_t){ "127.0.0.1", "55029", NULL, NULL, 100, 1, 300.0, 10.0, 35.0,
                       2000, 3000, MODE_HELLO_SYNC };
     int c;
     while ((c = getopt_long(argc, argv, "", longopts, NULL)) != -1) {
@@ -518,6 +504,7 @@ static int parse_args(int argc, char **argv)
         case 'j': g_opt.join_timeout_ms = (uint32_t)strtoul(optarg, NULL, 10); break;
         case 's': g_opt.seed = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'o': g_opt.out = optarg; break;
+        case 'W': g_opt.wad = optarg; break;
         case 'm':
             if (strcmp(optarg, "hello") == 0)
                 g_opt.mode = MODE_HELLO_SYNC;
@@ -536,6 +523,11 @@ static int parse_args(int argc, char **argv)
         || g_opt.join_timeout_ms == 0
         || g_opt.warmup_s + g_opt.duration_s > 86400)
         return -1;
+    if (g_opt.wad != NULL && access(g_opt.wad, R_OK) != 0) {
+        fprintf(stderr, "loadgen: cannot read WAD %s: %s\n", g_opt.wad,
+                strerror(errno));
+        return -1;
+    }
     return 0;
 }
 
@@ -665,6 +657,8 @@ int main(int argc, char **argv)
     for (int k = 2; k < 7; k++)
         if (by_result[k])
             printf("join: %u %s\n", by_result[k], join_names[k]);
+    /* machine-readable line for the 1+99 launcher (D06) */
+    printf("LG_EVENT joined ok=%u total=%u\n", joined, n);
     fflush(stdout);
 
     g_t0 = now_ns() + 50000000ull;   /* common origin 50 ms from now */

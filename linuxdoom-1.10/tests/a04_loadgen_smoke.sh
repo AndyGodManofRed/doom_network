@@ -1,23 +1,6 @@
 #!/usr/bin/env bash
-# A04/A06 loadgen skeleton smoke test.
-#
-# Runs doom-loadgen against the TEMPORARY echo test double
-# (tests/lg_echo_server.c), not against the DOOM server: B's libdnet.a
-# and A07 mock server do not exist yet.  What it checks is the loadgen's
-# own machinery:
-#   1. 100 threads / 100 sockets, barrier-released HELLO, all joined,
-#      every request accounted for in the CSV files
-#   2. the "release connect() together" scenario
-#   3. requests are timed out (and late replies counted) when the peer
-#      stalls; nothing is dropped from the statistics
-#   4. refused sessions are reported as join failures, exit code 1
-#   5. Ctrl-C (SIGINT) stops quickly, writes results, exit code 130
-#   6. a ThreadSanitizer build reports no data race
-# Builds into linux/loadgen without touching the Makefile (A07 / B).
-# Results go to artifacts/a04-smoke-<time>/ (ignored by git).
-#
-# Usage (from anywhere, on Linux):
-#   linuxdoom-1.10/tests/a04_loadgen_smoke.sh
+# A04 loadgen smoke test against the TEMPORARY echo server (not DNET).
+# Usage: linuxdoom-1.10/tests/a04_loadgen_smoke.sh
 
 set -u
 

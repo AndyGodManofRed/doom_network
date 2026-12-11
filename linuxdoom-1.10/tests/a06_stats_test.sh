@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# A06 statistics unit test.
-#
-# Builds n_lgstats.c with the unit test under AddressSanitizer and
-# UndefinedBehaviorSanitizer, without touching the Makefile (the
-# Makefile belongs to A07 / B), and runs it.
-#
-# Usage (from anywhere, on Linux):
-#   linuxdoom-1.10/tests/a06_stats_test.sh
+# A06 stats unit test with ASan/UBSan.
+# Usage: linuxdoom-1.10/tests/a06_stats_test.sh
 
 set -u
 
