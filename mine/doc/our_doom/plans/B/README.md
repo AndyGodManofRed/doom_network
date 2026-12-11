@@ -1,0 +1,12 @@
+# 角色 B 規劃索引
+
+B 負責 Server 基礎、共用網路庫、Logging 與 Makefile 整合。A／C／D 提供各自的來源、依賴及測試入口。
+
+| 文件 | 用途 | Task ID |
+| --- | --- | --- |
+| [B 開發路線圖](development_plan.md) | 公開協定、共用庫與建置、多程序與 IPC、真 Room 整合與可靠性 | A01、A02、A03、A07、B01、B02、B03、B05、B06、B07 |
+| [I01 導入紀錄](tasks/I01.md) | 四角色 Agent 流程的本機導入範圍與驗證 | I01 |
+
+先核對[任務板](../../08_decisions_tasks.md)的現任主責，再讀[分工邊界](../../10_team_boundaries.md)、[公開協定](../../03_protocol_v1.md)、[Logging](../../11_logging.md)及相關路線圖階段。B04 是 C 的任務，B 審查其 IPC／Worker 相容性。B 的個別任務計畫在核准後放入 `tasks/`，並更新本索引。
+
+資料夾：[設計](design/) · [測試](testing/) · [任務](tasks/)
