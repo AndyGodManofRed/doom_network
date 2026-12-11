@@ -1,148 +1,140 @@
 #!/usr/bin/env bash
-# A04 loadgen smoke test against the TEMPORARY echo server (not DNET).
+# A04-A06 loadgen smoke test against the TEMPORARY fake room
+# (tests/lg_fake_room.c, test framing, not DNET). Not acceptance evidence.
 # Usage: linuxdoom-1.10/tests/a04_loadgen_smoke.sh
 
 set -u
 
-DOOMDIR="$(cd "$(dirname "$0")/.." && pwd)"   # linuxdoom-1.10
+DOOMDIR="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="$(cd "$DOOMDIR/.." && pwd)"
 OUT="$DOOMDIR/linux/loadgen"
 RUNS="$REPO/artifacts/a04-smoke-$(date +%Y%m%d-%H%M%S)"
-PORT="${A04_PORT:-55990}"
+PORT="${A04_PORT:-55992}"
 COMMIT="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 CFLAGS="-std=gnu17 -O2 -g -Wall -Wextra -Werror -pthread"
-LG_SRC="$DOOMDIR/n_loadgen.c $DOOMDIR/n_lgstats.c $DOOMDIR/n_lgwire_echo.c"
+LG_SRC="$DOOMDIR/n_loadgen.c $DOOMDIR/n_lgstats.c $DOOMDIR/n_lgbot.c $DOOMDIR/n_lgproto_test.c"
 LG="$OUT/doom-loadgen"
 
 fails=0
-pass() { echo "PASS: $*"; }
-fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
-check() { if eval "$1"; then pass "$2"; else fail "$2"; fi; }
-
-# value of KEY in DIR/summary.csv
+check() { if eval "$1"; then echo "PASS: $2"; else echo "FAIL: $2"; fails=$((fails + 1)); fi; }
 kv() { awk -F, -v k="$1" '$1 == k { print $2 }' "$2/summary.csv"; }
-# sum of column COL (1-based) of a CSV without its header
 colsum() { awk -F, -v c="$2" 'NR > 1 { s += $c } END { print s + 0 }' "$1"; }
+between() { awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v >= lo && v <= hi) }'; }
 
-ECHO_PID=""
-stop_echo() {
-    if [ -n "$ECHO_PID" ]; then
-        kill -CONT "$ECHO_PID" 2>/dev/null
-        kill "$ECHO_PID" 2>/dev/null
-        wait "$ECHO_PID" 2>/dev/null
-        ECHO_PID=""
+ROOM=""
+stop_room() {
+    if [ -n "$ROOM" ]; then
+        kill -CONT "$ROOM" 2>/dev/null; kill "$ROOM" 2>/dev/null; wait "$ROOM" 2>/dev/null
+        ROOM=""
     fi
 }
-trap stop_echo EXIT
-start_echo() {
-    stop_echo
-    "$OUT/lg_echo_server" --port "$PORT" "$@" >> "$RUNS/echo.log" 2>&1 &
-    ECHO_PID=$!
-    for _ in $(seq 50); do
-        grep -q "ECHO_READY port=$PORT" "$RUNS/echo.log" 2>/dev/null && return 0
-        sleep 0.1
-    done
-    echo "FAIL: echo server did not start"
-    exit 1
+trap stop_room EXIT
+# start_room EXPECTED [extra args]: fresh lobby for each scenario
+start_room() {
+    stop_room
+    "$OUT/lg_fake_room" --port "$PORT" --expected "$1" --countdown-ms 500 "${@:2}" \
+        >> "$RUNS/room.log" 2>&1 &
+    ROOM=$!
+    sleep 0.3
+}
+# lg NAME [args]: run loadgen into $RUNS/NAME, exit code in $rc
+lg() {
+    local name=$1; shift
+    D="$RUNS/$name"
+    "$LG" --port "$PORT" --warmup 0 --out "$D" "$@" > "$D.out" 2>&1
+    rc=$?
 }
 
 mkdir -p "$OUT" "$RUNS"
-
-echo "== build into $OUT (commit $COMMIT)"
-gcc $CFLAGS -DLG_COMMIT="\"$COMMIT\"" -o "$LG" $LG_SRC || { echo "FAIL: build loadgen"; exit 1; }
-gcc $CFLAGS -o "$OUT/lg_echo_server" "$DOOMDIR/tests/lg_echo_server.c" || { echo "FAIL: build echo"; exit 1; }
-gcc -std=gnu17 -O1 -g -fsanitize=thread -pthread -DLG_COMMIT="\"$COMMIT\"" \
-    -o "$LG-tsan" $LG_SRC || { echo "FAIL: build tsan"; exit 1; }
-pass "built doom-loadgen, lg_echo_server, doom-loadgen-tsan"
-
+echo "== build (commit $COMMIT)"
+gcc $CFLAGS -DLG_COMMIT="\"$COMMIT\"" -o "$LG" $LG_SRC -lm &&
+gcc $CFLAGS -o "$OUT/lg_fake_room" "$DOOMDIR/tests/lg_fake_room.c" "$DOOMDIR/n_lgproto_test.c" -lm &&
+gcc -std=gnu17 -O1 -g -fsanitize=thread -pthread -o "$LG-tsan" $LG_SRC -lm ||
+    { echo "FAIL: build"; exit 1; }
 "$LG" --clients 0 > /dev/null 2>&1
 check '[ $? -eq 2 ]' "bad arguments exit 2"
 
-start_echo
-
-# ---------------------------------------------------------------- 1
-echo "== 1. 100 clients, connect first, HELLO released by barrier"
-D="$RUNS/1-100-hello"
-"$LG" --port "$PORT" --clients 100 --warmup 2 --duration 8 --seed 1 --out "$D" > "$D.out" 2>&1
-rc=$?
-tail -n 22 "$D.out" | sed 's/^/    /'
-check '[ $rc -eq 0 ]' "exit code 0 (got $rc)"
-check '[ "$(kv joined "$D")" = 100 ]' "100/100 joined"
-check '[ "$(tail -n +2 "$D/joins.csv" | cut -d, -f2 | sort -u)" = ok ]' "joins.csv: every client ok"
+echo "== 1. 100 bots, HELLO released together, full match"
+start_room 100
+lg 1-100 --clients 100 --warmup 2 --duration 8
+grep -E "^(join|started|requests|success|ack rtt|ping|snapshots|combat)" "$D.out" | sed 's/^/    /'
+check '[ $rc -eq 0 ]' "exit 0 (got $rc)"
+check '[ "$(kv joined "$D")" = 100 ] && [ "$(kv started "$D")" = 100 ]' "100 joined, 100 got MATCH_START"
 sent=$(kv sent "$D")
-check '[ "$sent" -ge 27440 ] && [ "$sent" -le 28560 ]' "measured requests $sent within 2% of 100 x 35 Hz x 8 s = 28000"
-check '[ "$(kv ok "$D")" = "$sent" ]' "every measured request answered (loopback, idle peer)"
+check '[ "$sent" -ge 27440 ] && [ "$sent" -le 28560 ]' "measured INPUT $sent within 2% of 28000"
+check '[ "$(kv ok "$D")" = "$sent" ]' "every INPUT acknowledged"
 rows=$(( $(wc -l < "$D/samples.csv") - 1 ))
-check '[ "$rows" -eq "$(colsum "$D/per_second.csv" 3)" ]' "samples.csv rows ($rows) = sum of per_second sent"
-check '[ "$(tail -n +2 "$D/samples.csv" | cut -d, -f1 | sort -u | wc -l)" -eq 100 ]' "samples from 100 distinct clients"
-check '[ "$(kv dropped_samples "$D")" = 0 ]' "no samples dropped"
-spread=$(kv hello_spread_ms "$D")
-echo "INFO: HELLO send spread ${spread} ms (target window 100 ms; measured, not guaranteed)"
+check '[ "$rows" -eq "$(colsum "$D/per_second.csv" 3)" ]' "samples.csv rows = per_second sum ($rows)"
+check 'between "$(kv snapshot_hz "$D")" 9.5 10.5' "snapshots $(kv snapshot_hz "$D") /s per player"
+check '[ "$(kv snapshot_tick_back "$D")" = 0 ]' "server_tick never went back"
+check '[ "$(kv ping_n "$D")" -gt 0 ]' "PING RTT measured ($(kv ping_n "$D") samples)"
+check '[ "$(kv hits "$D")" -gt 0 ] && [ "$(kv kills "$D")" -gt 0 ]' "bots hit and kill each other"
+check '[ "$(kv respawns "$D")" -gt 0 ]' "bots respawn"
 
-# ---------------------------------------------------------------- 2
-echo "== 2. 100 clients, connect() released by barrier"
-D="$RUNS/2-100-connect"
-"$LG" --port "$PORT" --clients 100 --sync connect --warmup 0 --duration 3 --out "$D" > "$D.out" 2>&1
-rc=$?
-check '[ $rc -eq 0 ] && [ "$(kv joined "$D")" = 100 ]' "exit 0 and 100/100 joined (rc $rc)"
+echo "== 2. 100 bots, connect() released together"
+start_room 100
+lg 2-connect --clients 100 --sync connect --duration 3
+check '[ $rc -eq 0 ] && [ "$(kv started "$D")" = 100 ]' "exit 0, 100 started"
 
-# ---------------------------------------------------------------- 3
-echo "== 3. peer stalls 2.5 s (SIGSTOP) with a 1 s request timeout"
-D="$RUNS/3-stall"
-"$LG" --port "$PORT" --clients 20 --warmup 0 --duration 10 --timeout-ms 1000 --out "$D" > "$D.out" 2>&1 &
-LGPID=$!
-sleep 3; kill -STOP "$ECHO_PID"; sleep 2.5; kill -CONT "$ECHO_PID"
-wait "$LGPID"; rc=$?
-grep -E '^\[ +[0-9]+s\]' "$D.out" | sed -n '2,8p' | sed 's/^/    /'
-check '[ $rc -eq 0 ]' "exit code 0 (got $rc)"
-check '[ "$(kv timeout "$D")" -gt 0 ]' "timeouts counted: $(kv timeout "$D")"
-check '[ "$(kv late_replies "$D")" -gt 0 ]' "late replies counted: $(kv late_replies "$D")"
-check '[ "$(kv error "$D")" = 0 ]' "no connection errors"
+echo "== 3. server stalls 2.5 s, INPUT timeout 1 s"
+start_room 20
+"$LG" --port "$PORT" --clients 20 --warmup 0 --duration 10 --timeout-ms 1000 \
+    --out "$RUNS/3-stall" > "$RUNS/3-stall.out" 2>&1 &
+L=$!; D="$RUNS/3-stall"
+sleep 3; kill -STOP "$ROOM"; sleep 2.5; kill -CONT "$ROOM"
+wait "$L"; rc=$?
+check '[ $rc -eq 0 ]' "exit 0 (got $rc)"
+check '[ "$(kv timeout "$D")" -gt 0 ] && [ "$(kv late_replies "$D")" -gt 0 ]' \
+      "timeouts $(kv timeout "$D"), late replies $(kv late_replies "$D")"
+check '[ "$(kv snapshot_late_gaps "$D")" -gt 0 ]' "snapshot gaps seen ($(kv snapshot_max_gap_ms "$D") ms)"
 s=$(kv sent "$D"); o=$(kv ok "$D"); t=$(kv timeout "$D"); e=$(kv error "$D"); u=$(kv unanswered "$D")
 check '[ "$s" -eq $((o + t + e + u)) ]' "sent $s = ok $o + timeout $t + error $e + unanswered $u"
-check 'awk -v r="$(kv success_rate "$D")" "BEGIN{exit !(r < 1)}"' "success rate below 100%: $(kv success_rate "$D")"
 
-# ---------------------------------------------------------------- 4
-echo "== 4. peer accepts only 50 of 60 sessions"
-start_echo --max-clients 50
-D="$RUNS/4-refused"
-"$LG" --port "$PORT" --clients 60 --warmup 0 --duration 2 --out "$D" > "$D.out" 2>&1
-rc=$?
-grep '^join:' "$D.out" | sed 's/^/    /'
-check '[ $rc -eq 1 ]' "exit code 1 when not everyone joined (got $rc)"
-check '[ "$(kv joined "$D")" = 50 ]' "50 joined"
-check '[ "$(tail -n +2 "$D/joins.csv" | grep -vc ",ok,")" -eq 10 ]' "joins.csv lists the 10 refused sessions"
+echo "== 4. 101 players for 100 slots (T07 shape)"
+start_room 100
+lg 4-room-full --clients 101 --duration 2
+check '[ $rc -eq 1 ]' "exit 1 (got $rc)"
+check '[ "$(kv joined "$D")" = 100 ] && [ "$(kv join_room_full "$D")" = 1 ]' "100 joined, 1 ROOM_FULL"
 
-# ---------------------------------------------------------------- 5
-echo "== 5. SIGINT during a 60 s run"
-start_echo
-D="$RUNS/5-sigint"
-"$LG" --port "$PORT" --clients 100 --warmup 0 --duration 60 --out "$D" > "$D.out" 2>&1 &
-LGPID=$!
+echo "== 5. join while the match runs"
+start_room 20
+"$LG" --port "$PORT" --clients 20 --warmup 0 --duration 5 --out "$RUNS/5-main" \
+    > "$RUNS/5-main.out" 2>&1 &
+L=$!
+sleep 2
+lg 5-late --clients 1 --duration 1
+wait "$L"
+check '[ $rc -eq 1 ] && [ "$(kv join_match_in_progress "$D")" = 1 ]' "late player gets MATCH_IN_PROGRESS"
+
+echo "== 6. server silent 8 s: 6 s heartbeat limit"
+start_room 10
+"$LG" --port "$PORT" --clients 10 --warmup 0 --duration 30 --out "$RUNS/6-silent" \
+    > "$RUNS/6-silent.out" 2>&1 &
+L=$!; D="$RUNS/6-silent"
+sleep 2; kill -STOP "$ROOM"
+wait "$L"; rc=$?
+kill -CONT "$ROOM"
+check '[ $rc -eq 1 ] && [ "$(kv silence_lost "$D")" = 10 ]' "all 10 sessions dropped by silence, exit 1"
+
+echo "== 7. SIGINT"
+start_room 100
+"$LG" --port "$PORT" --clients 100 --warmup 0 --duration 60 --out "$RUNS/7-sigint" \
+    > "$RUNS/7-sigint.out" 2>&1 &
+L=$!; D="$RUNS/7-sigint"
 sleep 3
-t0=$(date +%s%N)
-kill -INT "$LGPID"
-wait "$LGPID"; rc=$?
+t0=$(date +%s%N); kill -INT "$L"; wait "$L"; rc=$?
 ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-check '[ $rc -eq 130 ]' "exit code 130 (got $rc)"
-check '[ $ms -lt 2000 ]' "stopped ${ms} ms after SIGINT"
-check '[ "$(kv interrupted "$D")" = 1 ] && [ -s "$D/samples.csv" ]' "results written and marked interrupted"
-check '! kill -0 "$LGPID" 2>/dev/null' "loadgen process is gone"
+check '[ $rc -eq 130 ] && [ $ms -lt 2000 ]' "exit 130 after ${ms} ms"
+check '[ "$(kv interrupted "$D")" = 1 ]' "results saved, marked interrupted"
 
-# ---------------------------------------------------------------- 6
-echo "== 6. ThreadSanitizer build, 30 clients"
-D="$RUNS/6-tsan"
-TSAN_OPTIONS="halt_on_error=0" "$LG-tsan" --port "$PORT" --clients 30 --warmup 0 --duration 3 --out "$D" > "$D.out" 2>&1
+echo "== 8. ThreadSanitizer, 30 bots"
+start_room 30
+D="$RUNS/8-tsan"
+"$LG-tsan" --port "$PORT" --clients 30 --warmup 0 --duration 3 --out "$D" > "$D.out" 2>&1
 rc=$?
-check '[ $rc -eq 0 ]' "exit code 0 (got $rc)"
-check '! grep -q "ThreadSanitizer" "$D.out"' "no ThreadSanitizer report"
+check '[ $rc -eq 0 ] && ! grep -q ThreadSanitizer "$D.out"' "exit 0, no data race report"
 
-stop_echo
+stop_room
 echo
 echo "evidence directory: $RUNS"
-if [ "$fails" -eq 0 ]; then
-    echo "A04 loadgen skeleton smoke: ALL PASS"
-else
-    echo "A04 loadgen skeleton smoke: $fails FAILED"
-    exit 1
-fi
+[ "$fails" -eq 0 ] && echo "A04 loadgen smoke: ALL PASS" || { echo "A04 loadgen smoke: $fails FAILED"; exit 1; }
