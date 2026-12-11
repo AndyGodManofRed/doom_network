@@ -10,10 +10,12 @@
 
 | 角色 | 固定分支 | 路線圖入口 |
 | --- | --- | --- |
-| A | `a` | 由 A 建立後補連結 |
+| A | `a` | [A 的規劃索引](A/README.md) |
 | B | `b` | [B 的規劃索引](B/README.md) |
-| C | `c` | 由 C 建立後補連結 |
-| D | `d` | 由 D 建立後補連結 |
+| C | `c` | [C 的規劃索引](C/README.md) |
+| D | `d` | [D 的規劃索引](D/README.md) |
+
+各角色都有 `README.md`、`development_plan.md`、`design/`、`testing/` 和 `tasks/`。由角色主責核准路線圖，並在需要時加入設計、測試與個別任務計畫。
 
 ## 定位與維護
 

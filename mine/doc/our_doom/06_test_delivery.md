@@ -88,7 +88,7 @@ A撰寫啟動器，以D交付的CLI啟動原linuxxdoom，確認圖形端真正�
 
 | PR 類別 | 驗證範圍 |
 | --- | --- |
-| 一般文件或規劃 | 檢查相對連結、Task ID／主責、核准狀態與內容一致性，並執行已有的通用必過檢查。對應功能依自己的驗收紀錄更新。 |
+| 一般文件或規劃 | 檢查相對連結、Task ID／主責、核准狀態與內容一致性，並執行已有的通用必過檢查。交付非作者的文件內容審查紀錄。對應功能和程式導讀依各自的交付紀錄驗收。 |
 | 程式、驗證控制或混合變更 | 依受影響範圍跑可重現建置、測試及契約檢查。共享契約、Makefile、測資、測試門檻及 CI 由適用的主責審查。 |
 | 發布至 `main` | 依發布計畫執行適用的 Linux 建置、整合、回歸與功能驗收。 |
 
@@ -96,7 +96,17 @@ A撰寫啟動器，以D交付的CLI啟動原linuxxdoom，確認圖形端真正�
 
 ## 現有驗證入口與 CI 導入
 
-在基準 `d32e8d5`，`make -C linuxdoom-1.10 all` 指向既有圖形程式 `linuxxdoom`，依[根 README](../../../README.md)準備 Linux 建置環境。A05／A06 的獨立 C 單元測試入口是 `bash linuxdoom-1.10/tests/a_unit_tests.sh`，其範圍是 bot 與統計，需 Linux GCC 及 ASan／UBSan。其餘測試從實際 checkout 的 `linuxdoom-1.10/tests/` 依任務選取。原型、mock 和單元測試的結果各自回報，正式多程序與 1＋99 驗收另取證。
+在基準 `d32e8d5`，`make -C linuxdoom-1.10 all` 指向既有圖形程式 `linuxxdoom`。依[根 README](../../../README.md)準備 Linux 建置環境，並從實際 checkout 選取適用的測試。
+
+| 任務 | 從 repo 根目錄執行的入口 | 驗證範圍 |
+| --- | --- | --- |
+| A04 | `bash linuxdoom-1.10/tests/a04_loadgen_smoke.sh` | loadgen 與測試 framing 的假 Room |
+| A05／A06 | `bash linuxdoom-1.10/tests/a_unit_tests.sh` | bot 與統計的 C 單元測試，需 GCC 及 ASan／UBSan |
+| C01 | `bash linuxdoom-1.10/tests/c01_headless_smoke.sh` | headless 原型建置及推進，不含真 Room 的 IPC |
+| D01 | `bash linuxdoom-1.10/tests/d01_fakesnap_smoke.sh` | 8-bit Xephyr 下的假快照圖形原型及舊單機啟動 |
+| D06 | `bash linuxdoom-1.10/tests/d06_launcher_smoke.sh` | 測試 framing、假 Room、99 個模擬 session 和未入房的圖形替身，含人數檢查與清理 |
+
+正式多程序與 1＋99 驗收須在真 Server／Room 與 D 的圖形 Client 另行取證。
 
 B 依 A07 統整原 Makefile。A／C／D 提供各自可重現的命令和依賴。先在人工審查採用適用的既有檢查，確認 Linux 環境和命令可在 CI 重現後，才逐步啟用建置與已實作的測試。待 `verify` 和整合測試可重現後再考慮設為必過。文件與程式 PR 的路由，以及失敗、取消、預期外略過的狀態，須由團隊驗證後才設定 required gate。
 

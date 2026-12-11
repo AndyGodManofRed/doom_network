@@ -35,7 +35,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | ID | 工作 | 依賴 | 驗收證據 |
 | --- | --- | --- | --- |
 | A01 | 維護 `n_types.h`／`n_proto.h`、v1協定與黃金測資；先交付兩端共同使用的版本 | 規劃共識，A／C／D語意review | header／record大小與CRC一致，Client不需知道Room／IPC私有型別 |
-| A02 | 完成共用stream decoder／encoder與負向測試 | A01 | 逐byte、合包、最大值、錯誤長度與CRC測試；A／D連結同一實作 |
+| A02 | 完成共用stream decoder／encoder與負向測試 | A01 的標頭與黃金測資。標準驗證使用 A07 早期切片的 protocol 測試入口 | 逐byte、合包、最大值、錯誤長度與CRC測試；A／D連結同一實作 |
 | A03 | `libdnet.a`先交付codec／CRC／time／hash／sendq，再加入`n_log` | 最小庫用A02；logger可依穩定API獨立開發 | 三種consumer用同版archive，完整版本通過T19，庫無遊戲邏輯 |
 | A07 | 整合原Makefile與config；早期測試骨架、假Server fixture、正式client／server／loadgen targets分批交付 | 測試骨架用A01，假Server用A03最小庫，正式整合另需完整庫及各模組來源清單 | 假Server可獨立提供A／D互通。正式建置各target物件分離且可乾淨重建 |
 | B01 | Master、fork、監聽與設定、FD 擁有權 | 無 | Master＋4 Worker＋Room PID 可見，無不必要 FD 繼承 |
@@ -87,7 +87,7 @@ I02可以先在原檔案的修改呼叫點使用固定測資驗證，不等待�
 以下列主要整合路徑，完整前置條件以任務表為準。B04現由C主責，完整驗收需要C08的真快照；早期可用固定DTO驗證IPC接線，不把測資當作真遊戲結果。
 
 ```text
-A01 → A02 → A03最小庫 → A07假Server → A04／D02早期互通
+A01 → A07早期測試骨架 → A02通過protocol測試 → A03最小庫 → A07假Server → A04／D02早期互通
 A01 → B03 IPC標頭／固定測資 → C03／B04 adapter早期測試
 B01 socketpair規則／B03早期標頭 → B03 IPC傳輸
 B01／A02／A03 sendq／B03 IPC傳輸 → B02連線表 → B03指定連線回覆 → B02假Room驗收 → B03廣播扇出
