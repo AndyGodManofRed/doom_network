@@ -62,7 +62,7 @@ Logging依 [11_logging](11_logging.md) 實作，n_log.c／n_log.h由B維護；C�
 
 ## 不必等對方完成的開發方式
 
-1. B依A07交付使用真協定的loopback假Server，驗證WELCOME、READY_ACK、MATCH_START、固定快照、錯誤與失聯。命令與fixture見 [B的開發規劃第二階段](12_b_development_plan.md#第二階段-建置骨架與最小共用庫)。
+1. B依A07交付使用真協定的loopback假Server，驗證WELCOME、READY_ACK、MATCH_START、固定快照、錯誤與失聯。命令與fixture見 [B的開發規劃第二階段](plans/B/development_plan.md#第二階段-建置骨架與最小共用庫)。
 2. A先用假Server驗證單session，再做pthread、同步請求、99／100session、統計與清理。
 3. D先以C提供的快照測資顯示角色，再用假Server接上真TCP；Client畫面不依賴Room先完成。
 4. C先以固定合法輸入直接測試原引擎呼叫點，不等Worker全部完成；IPC則依B的契約接入。

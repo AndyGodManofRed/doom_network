@@ -27,6 +27,7 @@
 | ADR21 | main穩定、main-dev整合、a／b／c／d各人固定分支；Git操作先人工確認 | 使用者確認固定分支及檢查／非作者review／主責導讀門檻；本批文件與新規則先提交main為初始化特例。工程預設以具體操作批次確認、合併另外確認，長期分支以merge commit同步；其他分支建立及GitHub設定未執行 |
 | ADR22 | 同一game tick前收到多筆有效INPUT時只套用最新一筆turn | 使用者確認；被取代INPUT的turn不累加、不延後補算，每個input_seq最多套用一次並記錄被取代數量；A／C／D依同一語意實作與測試 |
 | ADR23 | 固定地圖一致性採方案A，不新增ruleset／geometry digest欄位 | 使用者確認；正式展示使用同一已驗證commit、WAD SHA-256及WELCOME episode／map，C與D以T16比較套用固定規則後的地圖摘要。這是整合驗證，不宣稱握手能自動拒絕任意不同build |
+| ADR24 | 採用人員核准的 Agent 試行流程 | 2026-12-11 組長核准 B 主責的 [I01 導入批次](plans/B/tasks/I01.md)直接在本機 `main-dev` 提交。日常任務仍依 ADR21 使用固定角色分支，B 主責原 Makefile 與共用網路庫，A 主責 loadgen 與 1＋99 啟動。採行規則以[協作流程](07_ai_collaboration.md)和[規劃索引](plans/README.md)為準。團隊審查與實際試行待完成，遠端發布由人員另外安排。 |
 
 工程選擇是目前可實作的共同基線，不表示使用者逐項指定。I01 review若要變更，記錄新決策、理由、受影響任務與驗收；不要只改某一支AI的prompt。
 
@@ -35,7 +36,8 @@
 | 項目 | 處理人與期限 | 解法／門檻 |
 | --- | --- | --- |
 | A至D實名、GitHub帳號與review分配 | 全員，I01 | 填根README，不阻擋閱讀與原型 |
-| 建立main-dev與各人的固定角色分支 | 全員，I01 | 本批文件先提交main；後續先確認remote及角色，列具體操作取得人工確認，再從main建立main-dev、從main-dev建立a／b／c／d；目前尚未建立或配置branch protection |
+| 固定角色分支和 GitHub 驗證設定 | 全員，I01 | 依 [協作流程](07_ai_collaboration.md#固定分支與合併方向) 使用現有分支；由人員確認遠端權限與分支保護。 |
+| Agent 流程試行與正式任務板維護 | 全員，I01 | 架構核准人、任務板維護人與常用共用公告位置待團隊填寫。指定後選一個低風險任務完成核准、驗證與交接，並在實際使用的 Agent 確認共用規則載入。 |
 | 報告時段、程式／文件正式繳交截止與每天可投入時間 | 全員，I01 | 已確認12月18日進行10分鐘報告；時段待確認，暫以12月18日為程式／文件deadline；12月4至17日不是14個全工作日 |
 | Heartbeat是否必須搭配遊戲中自動重連 | 全員向老師確認，I01 | 現規劃以timeout與graceful shutdown獨立滿足可靠性；確認前不得宣稱老師已接受不做重連 |
 | `doom1.wad`來源與交付再散布方式 | 全員，交付前 | 檔案已存在工作區；存在不等於來源與再散布條件已確認，README須如實記錄 |
@@ -55,21 +57,21 @@
 | B05限流與2秒request timeout | B提出，A／D審Client，C審Room，B05前 | 確認總frame／byte額度、PING、INPUT滾動上限、兩個IPC方向的無進展條件及Client的2秒請求表 |
 | B06 shutdown reason／grace／exit status | B提出，A／C／D審，B06前 | 核對SERVER_SHUTDOWN reason 1至3、`grace_ms`剩餘時間提示、重複signal及5秒起點後同步公開enum與黃金測資 |
 | B07 STATS與故障重複通知 | B、C，B07前 | 確認1秒sample、首筆baseline／counter下降、SIGCHLD與IPC EOF反序／重複，以及Room故障轉整場關閉 |
-| 百人上限與legacy四人常數策略 | C、B、D，C04前 | 決定新增DNET_MAX_PLAYERS、全域提高MAXPLAYERS，或先做完整source audit後定案。C已完成source audit：[C04盤點](13_c04_player_limit_audit.md)，建議全域提高MAXPLAYERS並逐項修正，待B、D確認 |
+| 百人上限與legacy四人常數策略 | C、B、D，C04前 | 決定新增DNET_MAX_PLAYERS、全域提高MAXPLAYERS，或先做完整source audit後定案。C已完成source audit：[C04盤點](plans/C/12_c04_player_limit_audit.md)，建議全域提高MAXPLAYERS並逐項修正，待B、D確認 |
 | D2風險門檻失敗時是否暫停其他功能 | 全員，I02 | 確認是否先修到headless、兩人Server裁定射擊與假快照圖形三項成立 |
 | 四人成員、A至D角色與每日可投入時數 | 全員，I01 | 填實名／代號、角色與12月4至17日可投入時數，據此重排critical path |
 | A07早期骨架、假Server與正式整合的交付時間 | B主責，A／C／D提供自身target資料，I01 | 分別回填早期測試骨架、A／D可使用的loopback假Server、正式targets的可驗證進度與日期 |
 
 ## 任務板
 
-詳細內容與依賴見 [工作分解](05_work_breakdown.md)。這張表是目前狀態的唯一入口；後續每個任務填Issue、branch／PR、證據與阻礙。全部功能任務目前為TODO，文件完成不代表實作完成。
+詳細內容與依賴見 [工作分解](05_work_breakdown.md)。這張表是團隊狀態的唯一入口，由團隊指定的人員維護。附分支、PR 或共用公告引用、驗收證據與阻礙。有使用 Issue 時可附上連結。各任務依自己的驗收證據更新狀態。
 
-12月8日重新分工後，任務ID保留，字首不代表現任owner：A01／A02／A03／A07由B，B04移交C並由B審查IPC契約，D06由A。Logging仍屬B的A03；各人接入自己模組的事件。共34項任務，不重編既有Issue／分支；程式尚未實作，無需假造代碼移交或完成證據。
+12月8日重新分工後保留任務ID。A01／A02／A03／A07由B主責，B04由C主責並由B審查IPC契約，D06由A主責。Logging仍屬B的A03，各人接入自己模組的事件。共34項任務，既有Issue與分支沿用原名稱。
 
 | 任務 | 主責 | 狀態 | Issue或PR及驗收證據 |
 | --- | --- | --- | --- |
 | A01 公開型別與測資 | B | TODO | 主責移交B，待建立 |
-| A02 編解碼 | B | TODO | 主責移交B，待建立 |
+| A02 編解碼 | B | TODO | 依賴 A01 核定標頭與黃金測資，標準驗證使用 A07 早期 protocol 測試入口。見 [B 路線圖](plans/B/development_plan.md#第一階段-公開協定與-codec) |
 | A03 共用函式庫 | B | TODO | 主責B，含11_logging的n_log與T19驗收，尚未實作 |
 | A04 pthread壓測 | A | TODO | 待建立 |
 | A05 模擬行為 | A | TODO | 待建立 |
@@ -85,7 +87,7 @@
 | C01 headless原型 | C | ACTIVE | 分支c；`i_headless.c`、`d_main.c`的`DOOM_HEADLESS`分流與`tests/c01_headless_smoke.sh`；2026-12-09於WSL Ubuntu 26.04／gcc 15.2實測：ldd無X11、無DISPLAY載入E1M1、350 tic平均35.00 Hz、原linuxxdoom仍可建置（需`-std=gnu89`）。暫用printf待A03 n_log；過渡建置待B加入server target；待主責導讀與非作者review |
 | C02 固定世界 | C | TODO | 待建立 |
 | C03 房間狀態機 | C | TODO | 待建立 |
-| C04 百人資料與生成 | C | ACTIVE | 2026-12-09完成原始碼盤點（[13_c04_player_limit_audit.md](13_c04_player_limit_audit.md)），程式尚未修改；上限策略待B、D確認 |
+| C04 百人資料與生成 | C | ACTIVE | 2026-12-09完成原始碼盤點（[12_c04_player_limit_audit.md](plans/C/12_c04_player_limit_audit.md)），程式尚未修改；上限策略待B、D確認 |
 | C05 移動與碰撞 | C | TODO | 待建立 |
 | C06 射擊與生命週期 | C | TODO | 待建立 |
 | C07 百人出生 | C | TODO | 待建立 |
@@ -96,9 +98,9 @@
 | D03 握手與輸入 | D | TODO | 待建立 |
 | D04 真快照呈現 | D | TODO | 待建立 |
 | D05 顯示上限 | D | TODO | 待建立 |
-| D06 一加九十九啟動與測試 | A | TODO | 主責移交A，D確認圖形交戰 |
+| D06 一加九十九啟動與測試 | A | TODO | 原型已隨 PR #6 進入整合歷史，啟動器骨架 `f6b06f9`、MATCH_START 與人數檢查 `7eeda62`。現有[啟動器 smoke](../../../linuxdoom-1.10/tests/d06_launcher_smoke.sh)使用假 Room 與未入房的圖形替身。正式 1＋99、雙向射擊與清理仍待 A／C／D 取得實機證據 |
 | D07 報告與採證 | D | TODO | 待建立 |
-| I01 啟動共識 | 全員 | TODO | 待填實名與環境 |
+| I01 啟動共識 | 全員 | TODO | B 主責 [harness 導入批次](plans/B/tasks/I01.md)。全員待確認實名、共同 Linux 環境、審查分工及試行結果 |
 | I02 D2風險門檻 | 全員 | TODO | 待兩人原型 |
 | I03 D8百人整合 | 全員 | TODO | 待1＋99實測 |
 | I04 最終驗收 | 全員 | TODO | 待完整測試矩陣、四人理解驗收與報告演練 |
