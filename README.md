@@ -2,7 +2,7 @@
 
 把 Linux DOOM 1.10 改造成 Client/Server 射擊服務。目標是讓 100 名玩家進入同一個房間：正式展示時有 1 個圖形客戶端，另外 99 個是模擬客戶端，由伺服器判定移動、射擊、傷害、死亡與重生。
 
-> **目前狀態：開發初期。** 這個 repo 有原版 Linux DOOM（含本地 64-bit 相容性修改）、規劃文件，以及 C01 headless 原型（不開視窗、不開音效，以 35 Hz 推進世界；尚在 review，用 `linuxdoom-1.10/tests/c01_headless_smoke.sh` 建置與驗證）。百人 Server、Client、IPC、協定函式庫、loadgen 與 Logging **都還沒實作**。文件裡出現的其他命令、API 和效能目標都是規劃內容，不能當成已經可以使用的功能；各任務實際狀態以[任務板](mine/doc/our_doom/08_decisions_tasks.md)為準。
+> **目前狀態：已有個別原型。** Git 包含 C01 headless、D01 假快照圖形原型，以及 A 的 loadgen 與 1＋99 啟動器測試替身。正式 TCP／IPC、共用函式庫、Logging 與百人整合仍待交付。現有檢查見[驗證入口](mine/doc/our_doom/06_test_delivery.md#現有驗證入口與-ci-導入)，各任務狀態以[任務板](mine/doc/our_doom/08_decisions_tasks.md)為準。
 
 ## 專案一覽
 
@@ -19,7 +19,13 @@
 
 1. [現有 DOOM 入門](mine/doc/old_doom/README.md)：原版的運作方式，以及 4 人 P2P 多人連線。
 2. [改寫規劃總覽](mine/doc/our_doom/README.md)：目標、閱讀順序與分工。
-3. 依角色該讀哪些文件，見[改寫規劃總覽](mine/doc/our_doom/README.md)的文件清單與閱讀順序。
+3. 使用 AI 協助開發時，從下方的團隊協作快速入門開始。
+
+## AI 協作快速入門
+
+1. 在[任務板](mine/doc/our_doom/08_decisions_tasks.md)確認 Task ID、現任主責和依賴。A、B、C、D 分別在固定分支 `a`、`b`、`c`、`d` 工作。分支依現任主責決定，例如 A02 由 B 在 `b` 開發。
+2. 讓 AI 先讀 [AGENTS.md](AGENTS.md) 及[規劃索引](mine/doc/our_doom/plans/README.md)，再提出包含基準 commit、修改範圍和驗證方式的計畫。主責明確核准該版計畫，並在共用文件或團隊頻道公告任務及需協調的共享路徑後，再開始實作。
+3. 將核准內容和實際驗證結果存到角色目錄下的 `tasks/<ID>.md`。完成後由主責開 PR 到 `main-dev`，讓組員審查結果。計畫範本、接續方式和驗證失敗的處理見[協作流程](mine/doc/our_doom/07_ai_collaboration.md#開始一項任務)。
 
 ## 目錄結構
 
@@ -62,9 +68,9 @@ A 至 D 是角色代號，姓名還沒填。正式交付前要填上實際姓名
 main（穩定版）  ←  main-dev（整合）  ←  a / b / c / d（每人固定分支）
 ```
 
-- 日常工作在自己角色的分支上進行，PR 方向是 `a|b|c|d → main-dev → main`。不要直接 commit 到 `main` 或 `main-dev`。
-- 建立分支、commit、push、開 PR 之前，要先讓人確認具體操作。合併需要通過檢查、至少一位非作者的組員 review，以及負責人的程式導讀。
-- 遠端已建立 `main`、`main-dev`、`b`、`c`；`a`、`d` 尚未建立，也還沒設定 branch protection。
+- 日常工作在自己角色的分支上進行，PR 方向是 `a|b|c|d → main-dev → main`。組長授權的 I01 本機導入特例見[決策紀錄](mine/doc/our_doom/08_decisions_tasks.md)。
+- Git 操作依[協作流程](mine/doc/our_doom/07_ai_collaboration.md)取得人工確認。合併需要適用的檢查、至少一位非作者組員 review 和另行確認。有程式改動時須完成主責原碼導讀。
+- 開始前核對本機分支、worktree 與已知分歧。遠端分支、權限與保護規則以團隊查核結果為準。
 
 ## 建置與執行原版 DOOM（Linux）
 
