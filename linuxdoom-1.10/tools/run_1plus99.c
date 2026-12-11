@@ -2,7 +2,8 @@
  * run_1plus99.c - D06 launcher: 1 graphical client + 99 bots.
  *
  * Starts the client, waits for its ready line, starts doom-loadgen,
- * waits for all bots to join, then waits for the loadgen to finish.
+ * waits for all bots to join and for MATCH_START, checks ROOM_STATUS
+ * shows 1+99 players, then waits for the loadgen to finish.
  * Each child runs in its own process group; cleanup signals only those
  * groups (TERM, then KILL after --grace-ms). The server is never touched.
  *
@@ -41,8 +42,8 @@ static struct {
     const char *ready_pattern;
     const char *client_args[MAX_ARGS], *lg_args[MAX_ARGS];
     int nclient_args, nlg_args;
-    unsigned bots, seed;
-    double duration, warmup, ready_timeout, join_timeout;
+    unsigned bots, seed, expect_players;
+    double duration, warmup, ready_timeout, join_timeout, start_timeout;
     unsigned grace_ms;
 } o;
 
@@ -56,6 +57,8 @@ static FILE *evlog;
 /* events parsed from child output */
 static int client_ready, joined_seen;
 static unsigned joined_ok, joined_total;
+static int match_seen, started_seen;
+static unsigned room_joined, room_ready, room_expected, match_players, started_ok, started_total;
 
 static uint64_t now_ns(void)
 {
@@ -116,6 +119,14 @@ static void on_line(child_t *c, const char *line)
     if (c == &loadgen
         && sscanf(line, "LG_EVENT joined ok=%u total=%u", &joined_ok, &joined_total) == 2)
         joined_seen = 1;
+    if (c == &loadgen)
+        sscanf(line, "LG_EVENT room_status phase=%*u joined=%u ready=%u expected=%u",
+               &room_joined, &room_ready, &room_expected);
+    if (c == &loadgen && sscanf(line, "LG_EVENT match_start players=%u", &match_players) == 1)
+        match_seen = 1;
+    if (c == &loadgen
+        && sscanf(line, "LG_EVENT started ok=%u total=%u", &started_ok, &started_total) == 2)
+        started_seen = 1;
 }
 
 static void read_child(child_t *c)
@@ -263,6 +274,8 @@ static void usage(void)
 "  --loadgen-arg ARG            extra loadgen argument (repeat)\n"
 "  --ready-pattern TEXT         client output meaning ready (client_ready)\n"
 "  --ready-timeout SEC          (60)   --join-timeout SEC (30)\n"
+"  --start-timeout SEC          wait for MATCH_START (60)\n"
+"  --expect-players N           players in the match (bots + 1)\n"
 "  --grace-ms MS                TERM -> KILL wait (3000)\n"
 "  --out DIR                    (artifacts/<run-id>)\n");
 }
@@ -275,12 +288,13 @@ static int parse(int argc, char **argv)
         { "bots", 1, 0, 'b' }, { "duration", 1, 0, 'd' }, { "warmup", 1, 0, 'W' },
         { "seed", 1, 0, 's' }, { "client-arg", 1, 0, 'C' }, { "loadgen-arg", 1, 0, 'L' },
         { "ready-pattern", 1, 0, 'r' }, { "ready-timeout", 1, 0, 'R' },
-        { "join-timeout", 1, 0, 'J' }, { "grace-ms", 1, 0, 'g' }, { "out", 1, 0, 'o' },
+        { "join-timeout", 1, 0, 'J' }, { "start-timeout", 1, 0, 'T' },
+        { "expect-players", 1, 0, 'E' }, { "grace-ms", 1, 0, 'g' }, { "out", 1, 0, 'o' },
         { 0, 0, 0, 0 } };
     o.host = "127.0.0.1"; o.port = "55029"; o.display = ":3";
     o.ready_pattern = "client_ready";
     o.bots = 99; o.seed = 1; o.duration = 300; o.warmup = 10;
-    o.ready_timeout = 60; o.join_timeout = 30; o.grace_ms = 3000;
+    o.ready_timeout = 60; o.join_timeout = 30; o.start_timeout = 60; o.grace_ms = 3000;
     int c;
     while ((c = getopt_long(argc, argv, "", lo, NULL)) != -1) {
         switch (c) {
@@ -297,6 +311,8 @@ static int parse(int argc, char **argv)
         case 'r': o.ready_pattern = optarg; break;
         case 'R': o.ready_timeout = strtod(optarg, NULL); break;
         case 'J': o.join_timeout = strtod(optarg, NULL); break;
+        case 'T': o.start_timeout = strtod(optarg, NULL); break;
+        case 'E': o.expect_players = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'g': o.grace_ms = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'o': o.out = optarg; break;
         case 'C':
@@ -311,8 +327,10 @@ static int parse(int argc, char **argv)
         }
     }
     if (optind != argc || !o.client || !o.loadgen || o.bots < 1 || o.duration <= 0
-        || o.ready_timeout <= 0 || o.join_timeout <= 0)
+        || o.ready_timeout <= 0 || o.join_timeout <= 0 || o.start_timeout <= 0)
         return -1;
+    if (o.expect_players == 0)
+        o.expect_players = o.bots + 1;
     return 0;
 }
 
@@ -423,11 +441,30 @@ int main(int argc, char **argv)
         ev("bots joined: %u/%u", joined_ok, joined_total);
         if (joined_ok != o.bots)
             fail = "not all bots joined";
-        else
-            ev("room check (ROOM_STATUS 1+%u) not done yet: needs DNET", o.bots);
     }
 
-    /* 3. run until the loadgen finishes */
+    /* 3. wait for MATCH_START, then check the room really holds 1+99 */
+    deadline = now_ns() + (uint64_t)(o.start_timeout * 1e9);
+    while (!fail && !started_seen && !n_interrupts) {
+        if (client.exited) fail = "client exited before the match";
+        else if (loadgen.exited) fail = "loadgen exited before the match";
+        else if (now_ns() >= deadline) fail = "match did not start in time";
+        else pump(deadline);
+    }
+    if (!fail && started_seen) {
+        ev("room: joined %u ready %u expected %u; MATCH_START players %u; bots started %u/%u",
+           room_joined, room_ready, room_expected, match_players, started_ok, o.bots);
+        if (!match_seen || match_players != o.expect_players)
+            fail = "MATCH_START player count is wrong";
+        else if (room_expected != o.expect_players || room_joined != o.expect_players)
+            fail = "ROOM_STATUS player count is wrong";
+        else if (started_ok != o.bots)
+            fail = "not all bots started";
+        else
+            ev("room check ok: %u players in one match", o.expect_players);
+    }
+
+    /* 4. run until the loadgen finishes */
     deadline = now_ns() + (uint64_t)((o.warmup + o.duration + 30) * 1e9);
     while (!fail && !n_interrupts && !loadgen.exited) {
         if (client.exited) fail = "client exited during the run";
@@ -438,7 +475,7 @@ int main(int argc, char **argv)
         && !(WIFEXITED(loadgen.status) && WEXITSTATUS(loadgen.status) == 0))
         fail = "loadgen failed";
 
-    /* 4. cleanup: only our own process groups */
+    /* 5. cleanup: only our own process groups */
     if (n_interrupts)
         ev("interrupted");
     stop_child(&loadgen);
