@@ -1,0 +1,985 @@
+/*
+ * n_loadgen.c - doom-loadgen: pthread load generator (A04, A05, A06).
+ *
+ * One thread = one player = one TCP socket.
+ *   barrier go      -> all threads send HELLO together, wait WELCOME
+ *   barrier joined  -> READY, wait READY_ACK and MATCH_START
+ *   barrier started -> main sets the common t0
+ *   barrier t0      -> 35 Hz INPUT from the bot, PING every 2 s,
+ *                      replies matched by input_seq, LEAVE at the end
+ *
+ * Messages are lgp_msg_t (n_lgproto.h). Until libdnet.a exists the
+ * bytes come from n_lgproto_test.c and the peer is tests/lg_fake_room.
+ */
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <getopt.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "n_lgbot.h"
+#include "n_lgproto.h"
+#include "n_lgstats.h"
+
+#ifndef LG_COMMIT
+#define LG_COMMIT "unknown"
+#endif
+#ifndef LG_TRANSPORT
+#define LG_TRANSPORT "test framing (NOT DNET)"
+#endif
+
+#define LG_MAX_CLIENTS  256         /* above 100 on purpose: T07 needs a 101st */
+#define LG_PEND         256         /* outstanding INPUTs per session */
+#define LG_STACK        (256 * 1024)
+#define MS              1000000ull
+#define SEC             1000000000ull
+#define PING_EVERY      (2 * SEC)
+#define SILENCE_LIMIT   (6 * SEC)   /* spec: 6 s without a valid frame */
+
+enum { MODE_HELLO_SYNC, MODE_CONNECT_SYNC };
+static const char *mode_names[] = { "hello", "connect" };
+
+enum { J_NONE, J_OK, J_CONNECT_FAIL, J_CLOSED, J_TIMEOUT, J_BAD, J_ROOM_FULL,
+       J_IN_PROGRESS, J_ERROR, J_COUNT };
+static const char *join_names[J_COUNT] = { "not_tried", "ok", "connect_failed",
+    "closed_by_peer", "timeout", "bad_reply", "room_full", "match_in_progress",
+    "error" };
+
+typedef struct {
+    const char *host, *port, *out, *wad;
+    unsigned clients, seed;
+    double duration_s, warmup_s, hz;
+    uint32_t timeout_ms, join_timeout_ms, start_timeout_ms;
+    int mode;
+} opts_t;
+
+typedef struct {
+    unsigned id;
+    pthread_t th;
+    int fd;
+    lgp_conn_t *rx;
+    lgp_msg_t msg;                  /* receive scratch (snapshots are big) */
+    int join, started, lost, shutdown;
+    uint16_t player_id;
+    uint32_t session_id, next_req;
+    uint64_t t_go_ns, t_connect_ns, t_send_ns, t_reply_ns, t_start_ns;
+    uint64_t last_rx_ns;
+    /* INPUT requests waiting for INPUT_ACK */
+    uint32_t next_seq, oldest_seq;
+    uint64_t pend_ns[LG_PEND];
+    uint32_t pend_req[LG_PEND];
+    uint8_t pend_used[LG_PEND];
+    uint64_t late_replies, bad_replies, acks_dead, silence_lost;
+    uint64_t err_by_code[LGP_E_COUNT];
+    /* snapshots (A06) */
+    lgp_snapshot_t snap;
+    int have_snap;
+    _Atomic uint64_t snaps;
+    uint64_t snaps_window, last_snap_ns, max_gap_ns, late_gaps, tick_back;
+    /* combat (A05 results) */
+    uint64_t shots, hits, kills, deaths, respawns;
+    lgb_t bot;
+    lgs_thread_t *st, *ping;
+} sess_t;
+
+static opts_t g_opt;
+static sess_t *g_sess;
+static lgs_thread_t *g_stats, *g_ping;
+static struct sockaddr_in g_addr;
+static pthread_barrier_t g_b_go, g_b_joined, g_b_started, g_b_t0;
+static atomic_int g_stop, g_reporter = -1;
+static atomic_uint g_done;
+static uint64_t g_t0;               /* steady-state origin */
+static uint64_t g_win_lo, g_win_hi; /* measurement window, absolute ns */
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * SEC + (uint64_t)ts.tv_nsec;
+}
+
+static void on_stop_signal(int sig)
+{
+    (void)sig;
+    if (atomic_exchange(&g_stop, 1))
+        signal(SIGINT, SIG_DFL);    /* second Ctrl-C kills at once */
+}
+
+/* ---------------------------------------------------------------- I/O */
+
+static int send_msg(sess_t *s, lgp_msg_t *m)
+{
+    uint8_t buf[LGP_MAX_FRAME];
+    size_t n, done = 0;
+    m->session_id = s->session_id;
+    if (lgp_encode(m, buf, sizeof buf, &n) < 0)
+        return -1;
+    while (done < n) {
+        ssize_t r = send(s->fd, buf + done, n - done, MSG_NOSIGNAL);
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        done += (size_t)r;
+    }
+    LGS_INC(s->st, bytes_tx, n);
+    return 0;
+}
+
+static int send_simple(sess_t *s, uint16_t opcode)
+{
+    lgp_msg_t m = { .opcode = opcode, .request_id = s->next_req++ };
+    return send_msg(s, &m);
+}
+
+/* 1 readable, 0 deadline passed, -1 error */
+static int wait_readable(int fd, uint64_t deadline)
+{
+    uint64_t now = now_ns();
+    if (now >= deadline)
+        return 0;
+    uint64_t left = deadline - now;
+    struct timespec ts = { (time_t)(left / SEC), (long)(left % SEC) };
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    int r = ppoll(&p, 1, &ts, NULL);
+    if (r < 0)
+        return errno == EINTR ? 0 : -1;
+    return r > 0;
+}
+
+/* Read once into the decoder. 1 data, 0 closed, -1 error */
+static int recv_some(sess_t *s)
+{
+    uint8_t tmp[4096];
+    ssize_t r;
+    do {
+        r = recv(s->fd, tmp, sizeof tmp, 0);
+    } while (r < 0 && errno == EINTR);
+    if (r <= 0)
+        return r == 0 ? 0 : -1;
+    LGS_INC(s->st, bytes_rx, r);
+    return lgp_feed(s->rx, tmp, (size_t)r) == 0 ? 1 : -1;
+}
+
+static void do_connect(sess_t *s)
+{
+    s->fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (s->fd < 0) {
+        s->join = J_CONNECT_FAIL;
+        return;
+    }
+    struct timeval tv = { g_opt.join_timeout_ms / 1000, (g_opt.join_timeout_ms % 1000) * 1000 };
+    int one = 1;
+    setsockopt(s->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);  /* bounds connect() too */
+    setsockopt(s->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    if (connect(s->fd, (struct sockaddr *)&g_addr, sizeof g_addr) < 0) {
+        close(s->fd);
+        s->fd = -1;
+        s->join = J_CONNECT_FAIL;
+        return;
+    }
+    s->t_connect_ns = now_ns();
+}
+
+/* ---------------------------------------------------------- messages */
+
+static void record(sess_t *s, uint32_t seq, uint64_t sent, uint64_t rtt, uint16_t status)
+{
+    uint64_t us = rtt / 1000;
+    lgs_add(s->st, (uint16_t)s->id, seq, (uint32_t)((sent - g_t0) / MS),
+            us > UINT32_MAX ? UINT32_MAX : (uint32_t)us, status);
+}
+
+static void advance_oldest(sess_t *s)
+{
+    while (s->oldest_seq < s->next_seq && !s->pend_used[s->oldest_seq % LG_PEND])
+        s->oldest_seq++;
+}
+
+static void expire(sess_t *s, uint64_t now)
+{
+    uint64_t tmo = g_opt.timeout_ms * MS;
+    while (s->oldest_seq < s->next_seq) {
+        unsigned k = s->oldest_seq % LG_PEND;
+        if (s->pend_used[k]) {
+            if (now - s->pend_ns[k] < tmo)
+                break;
+            record(s, s->oldest_seq, s->pend_ns[k], 0, LGS_TIMEOUT);
+            s->pend_used[k] = 0;
+        }
+        s->oldest_seq++;
+    }
+}
+
+static void flush_pending(sess_t *s, uint16_t status)
+{
+    for (uint32_t q = s->oldest_seq; q < s->next_seq; q++) {
+        unsigned k = q % LG_PEND;
+        if (s->pend_used[k]) {
+            record(s, q, s->pend_ns[k], 0, status);
+            s->pend_used[k] = 0;
+        }
+    }
+    s->oldest_seq = s->next_seq;
+}
+
+static void on_snapshot(sess_t *s, const lgp_snapshot_t *sn, uint64_t now)
+{
+    if (s->have_snap) {
+        uint64_t gap = now - s->last_snap_ns;
+        if (gap > s->max_gap_ns && now >= g_win_lo)
+            s->max_gap_ns = gap;
+        if (gap > 200 * MS && now >= g_win_lo)  /* two 10 Hz periods */
+            s->late_gaps++;
+        if (sn->server_tick < s->snap.server_tick)
+            s->tick_back++;
+    }
+    if (g_t0 && now >= g_win_lo && now < g_win_hi)
+        s->snaps_window++;
+    atomic_fetch_add_explicit(&s->snaps, 1, memory_order_relaxed);
+    s->last_snap_ns = now;
+    s->have_snap = 1;
+    s->snap.server_tick = sn->server_tick;
+    s->snap.phase = sn->phase;
+    s->snap.player_count = sn->player_count;
+    s->snap.self_id = sn->self_id;
+    s->snap.self_last_processed_seq = sn->self_last_processed_seq;
+    memcpy(s->snap.players, sn->players, sn->player_count * sizeof sn->players[0]);
+}
+
+static void on_combat(sess_t *s, const lgp_combat_t *c)
+{
+    if (c->kind == LGP_HIT && c->attacker == s->player_id) s->hits++;
+    if (c->kind == LGP_HIT && c->victim == s->player_id) lgb_on_hit(&s->bot, c->attacker);
+    if (c->kind == LGP_KILL && c->attacker == s->player_id) s->kills++;
+    if (c->kind == LGP_KILL && c->victim == s->player_id) s->deaths++;
+    if (c->kind == LGP_RESPAWN && c->victim == s->player_id) s->respawns++;
+}
+
+static void report_room(const lgp_room_status_t *r)
+{
+    /* print phase changes and the moments joined / ready reach expected */
+    static lgp_room_status_t last;      /* only the reporter thread writes */
+    int full = (r->joined == r->expected && last.joined != r->expected)
+            || (r->ready == r->expected && last.ready != r->expected);
+    if (r->phase == last.phase && !full && last.expected != 0)
+        return;
+    last = *r;
+    printf("LG_EVENT room_status phase=%u joined=%u ready=%u expected=%u countdown_ms=%u\n",
+           r->phase, r->joined, r->ready, r->expected, r->countdown_ms);
+    fflush(stdout);
+}
+
+/* Handle any message; returns its opcode. */
+static uint16_t handle(sess_t *s, const lgp_msg_t *m, uint64_t now)
+{
+    s->last_rx_ns = now;
+    int reporter = atomic_load(&g_reporter) == (int)s->id;
+    switch (m->opcode) {
+    case LGP_ROOM_STATUS:
+        if (reporter)
+            report_room(&m->u.room);
+        break;
+    case LGP_MATCH_START:
+        s->t_start_ns = now;
+        if (reporter) {
+            printf("LG_EVENT match_start players=%u tick=%u\n",
+                   m->u.start.player_count, m->u.start.server_tick);
+            fflush(stdout);
+        }
+        break;
+    case LGP_INPUT_ACK: {
+        uint32_t seq = m->u.ack.input_seq;
+        unsigned k = seq % LG_PEND;
+        if (seq < s->oldest_seq || seq >= s->next_seq || !s->pend_used[k]) {
+            s->late_replies++;              /* already timed out */
+            break;
+        }
+        if (m->u.ack.status == 1)
+            s->acks_dead++;
+        record(s, seq, s->pend_ns[k], now - s->pend_ns[k], LGS_OK);
+        s->pend_used[k] = 0;
+        advance_oldest(s);
+        break;
+    }
+    case LGP_SNAPSHOT:
+        on_snapshot(s, &m->u.snap, now);
+        break;
+    case LGP_COMBAT_EVENT:
+        on_combat(s, &m->u.combat);
+        break;
+    case LGP_PONG:
+        if (m->u.ping_ns >= g_t0 && m->u.ping_ns <= now)
+            lgs_add(s->ping, (uint16_t)s->id, m->request_id,
+                    (uint32_t)((m->u.ping_ns - g_t0) / MS),
+                    (uint32_t)((now - m->u.ping_ns) / 1000), LGS_OK);
+        break;
+    case LGP_ERROR:
+        s->err_by_code[m->u.error.code < LGP_E_COUNT ? m->u.error.code : 0]++;
+        for (uint32_t q = s->oldest_seq; q < s->next_seq; q++) {  /* rejected INPUT? */
+            unsigned k = q % LG_PEND;
+            if (s->pend_used[k] && s->pend_req[k] == m->request_id) {
+                record(s, q, s->pend_ns[k], 0, LGS_ERROR);
+                s->pend_used[k] = 0;
+                advance_oldest(s);
+                break;
+            }
+        }
+        break;
+    case LGP_SERVER_SHUTDOWN:
+        s->shutdown = 1;
+        break;
+    case LGP_WELCOME: case LGP_READY_ACK: case LGP_LEAVE_ACK:
+        break;
+    default:
+        s->bad_replies++;
+    }
+    return m->opcode;
+}
+
+/* Process messages until `want` arrives.
+ * 1 got it, 0 deadline/stop, -1 closed or bad stream, -2 ERROR received. */
+static int wait_for(sess_t *s, uint16_t want, uint64_t deadline)
+{
+    for (;;) {
+        int got;
+        while ((got = lgp_next(s->rx, &s->msg)) > 0) {
+            uint16_t op = handle(s, &s->msg, now_ns());
+            if (op == want)
+                return 1;
+            if (op == LGP_ERROR)
+                return -2;
+        }
+        if (got < 0)
+            return -1;
+        if (atomic_load(&g_stop) || now_ns() >= deadline)
+            return 0;
+        uint64_t wake = deadline < now_ns() + 100 * MS ? deadline : now_ns() + 100 * MS;
+        int r = wait_readable(s->fd, wake);
+        if (r < 0 || (r > 0 && recv_some(s) <= 0))
+            return -1;
+    }
+}
+
+/* ------------------------------------------------------------- phases */
+
+static void do_hello(sess_t *s)
+{
+    lgp_msg_t m = { .opcode = LGP_HELLO, .request_id = s->next_req++ };
+    m.u.hello.kind = 1;
+    snprintf(m.u.hello.name, sizeof m.u.hello.name, "bot-%03u", s->id);
+    /* wad_sha256 stays zero until libdnet's dnet_sha256_file is available */
+    s->t_send_ns = now_ns();
+    if (send_msg(s, &m) < 0) {
+        s->join = J_CLOSED;
+        return;
+    }
+    int r = wait_for(s, LGP_WELCOME, s->t_send_ns + g_opt.join_timeout_ms * MS);
+    if (r == 1) {
+        s->t_reply_ns = now_ns();
+        s->player_id = s->msg.u.welcome.player_id;
+        s->session_id = s->msg.session_id;
+        s->join = J_OK;
+        int none = -1;
+        atomic_compare_exchange_strong(&g_reporter, &none, (int)s->id);
+    } else if (r == -2) {
+        uint16_t c = s->msg.u.error.code;
+        s->join = c == LGP_E_ROOM_FULL ? J_ROOM_FULL
+                : c == LGP_E_MATCH_IN_PROGRESS ? J_IN_PROGRESS : J_ERROR;
+    } else {
+        s->join = r == 0 ? J_TIMEOUT : J_CLOSED;
+    }
+}
+
+static void do_ready(sess_t *s)
+{
+    uint64_t t = now_ns();
+    if (send_simple(s, LGP_READY) < 0
+        || wait_for(s, LGP_READY_ACK, t + g_opt.timeout_ms * MS) != 1)
+        return;
+    if (s->t_start_ns == 0                  /* MATCH_START may come early */
+        && wait_for(s, LGP_MATCH_START, t + g_opt.start_timeout_ms * MS) != 1)
+        return;
+    s->started = 1;
+}
+
+static int send_input(sess_t *s, uint64_t now)
+{
+    uint32_t seq = s->next_seq;
+    unsigned k = seq % LG_PEND;
+    if (s->pend_used[k]) {                  /* table full: count oldest as lost */
+        record(s, seq - LG_PEND, s->pend_ns[k], 0, LGS_TIMEOUT);
+        s->pend_used[k] = 0;
+        if (s->oldest_seq <= seq - LG_PEND)
+            s->oldest_seq = seq - LG_PEND + 1;
+    }
+    lgp_msg_t m = { .opcode = LGP_INPUT, .request_id = s->next_req++ };
+    if (s->have_snap)
+        lgb_think(&s->bot, &s->snap, &m.u.input);
+    m.u.input.input_seq = seq;
+    m.u.input.observed_server_tick = s->snap.server_tick;
+    if (m.u.input.buttons & LGP_FIRE)
+        s->shots++;
+    s->pend_ns[k] = now;
+    s->pend_req[k] = m.request_id;
+    s->pend_used[k] = 1;
+    s->next_seq++;
+    LGS_INC(s->st, sent, 1);
+    return send_msg(s, &m);
+}
+
+static void run_steady(sess_t *s)
+{
+    const uint64_t period = (uint64_t)(1e9 / g_opt.hz);
+    const uint64_t send_end = g_win_hi;
+    uint64_t next = g_t0 + (uint64_t)(rand_r(&s->bot.rng) % 1000) * period / 1000;
+    uint64_t next_ping = g_t0 + (uint64_t)(rand_r(&s->bot.rng) % 1000) * MS;
+
+    s->next_seq = s->oldest_seq = 1;
+    s->last_rx_ns = now_ns();
+    for (;;) {
+        uint64_t now = now_ns();
+        if (atomic_load(&g_stop) || s->shutdown) {
+            flush_pending(s, LGS_UNANSWERED);
+            return;
+        }
+        if (now - s->last_rx_ns > SILENCE_LIMIT) {
+            s->silence_lost = 1;
+            goto lost;
+        }
+        if (next < send_end && now >= next) {
+            if (now - next >= period) {     /* fell behind: skip, no burst */
+                uint64_t missed = (now - next) / period;
+                LGS_INC(s->st, late_ticks, missed);
+                next += missed * period;
+            }
+            if (send_input(s, now) < 0)
+                goto lost;
+            next += period;
+        }
+        if (next_ping < send_end && now >= next_ping) {
+            lgp_msg_t m = { .opcode = LGP_PING, .request_id = s->next_req++ };
+            m.u.ping_ns = now;
+            if (send_msg(s, &m) < 0)
+                goto lost;
+            next_ping += PING_EVERY;
+        }
+        expire(s, now);
+        if (next >= send_end && s->oldest_seq == s->next_seq)
+            return;                         /* all answered */
+
+        uint64_t wake = next < send_end ? next : now + 100 * MS;
+        if (next_ping < send_end && next_ping < wake)
+            wake = next_ping;
+        if (s->oldest_seq < s->next_seq) {
+            uint64_t dl = s->pend_ns[s->oldest_seq % LG_PEND] + g_opt.timeout_ms * MS;
+            if (dl < wake)
+                wake = dl;
+        }
+        if (wake > now + 100 * MS)
+            wake = now + 100 * MS;
+        int r = wait_readable(s->fd, wake);
+        if (r < 0 || (r > 0 && recv_some(s) <= 0))
+            goto lost;
+        int got;
+        while ((got = lgp_next(s->rx, &s->msg)) > 0)
+            handle(s, &s->msg, now_ns());
+        if (got < 0)
+            goto lost;
+    }
+lost:
+    s->lost = 1;
+    flush_pending(s, LGS_ERROR);
+}
+
+static void *sess_main(void *arg)
+{
+    sess_t *s = arg;
+
+    if (g_opt.mode == MODE_HELLO_SYNC)
+        do_connect(s);
+    pthread_barrier_wait(&g_b_go);
+    s->t_go_ns = now_ns();
+    if (g_opt.mode == MODE_CONNECT_SYNC && !atomic_load(&g_stop))
+        do_connect(s);
+    if (s->fd >= 0 && !atomic_load(&g_stop))
+        do_hello(s);
+    pthread_barrier_wait(&g_b_joined);
+    if (s->join == J_OK && !atomic_load(&g_stop))
+        do_ready(s);
+    pthread_barrier_wait(&g_b_started);
+    pthread_barrier_wait(&g_b_t0);
+    if (s->started)
+        run_steady(s);
+    if (s->join == J_OK && !s->lost) {      /* polite goodbye */
+        if (send_simple(s, LGP_LEAVE) == 0)
+            wait_for(s, LGP_LEAVE_ACK, now_ns() + SEC);
+    }
+    if (s->fd >= 0)
+        close(s->fd);
+    s->fd = -1;
+    atomic_fetch_add(&g_done, 1);
+    return NULL;
+}
+
+/* ------------------------------------------------------------ reports */
+
+static int mkdir_p(const char *path)
+{
+    char tmp[4096];
+    snprintf(tmp, sizeof tmp, "%s", path);
+    for (char *p = tmp + 1; *p; p++)
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) < 0 && errno != EEXIST)
+                return -1;
+            *p = '/';
+        }
+    return mkdir(tmp, 0755) < 0 && errno != EEXIST ? -1 : 0;
+}
+
+static void proc_value(const char *file, const char *key, char *out, size_t cap)
+{
+    FILE *f = fopen(file, "r");
+    char line[512];
+    snprintf(out, cap, "unknown");
+    while (f && fgets(line, sizeof line, f)) {
+        char *v = strchr(line, ':');
+        if (strncmp(line, key, strlen(key)) == 0 && v) {
+            v += 1 + strspn(v + 1, " \t");
+            v[strcspn(v, "\n")] = '\0';
+            snprintf(out, cap, "%s", v);
+            break;
+        }
+    }
+    if (f)
+        fclose(f);
+}
+
+static void write_env(FILE *f, int argc, char **argv, const char *started)
+{
+    char cpu[256], mem[64];
+    struct utsname u;
+    proc_value("/proc/cpuinfo", "model name", cpu, sizeof cpu);
+    proc_value("/proc/meminfo", "MemTotal", mem, sizeof mem);
+    uname(&u);
+    fprintf(f, "started_utc   %s\ntransport     %s\ncommit        %s\n",
+            started, LG_TRANSPORT, LG_COMMIT);
+    fprintf(f, "compiler      gcc %s\nkernel        %s %s %s\nhost          %s\n",
+            __VERSION__, u.sysname, u.release, u.machine, u.nodename);
+    fprintf(f, "cpu           %s\ncpus_online   %ld\nmemory        %s\n",
+            cpu, sysconf(_SC_NPROCESSORS_ONLN), mem);
+    fprintf(f, "wad           %s\n", g_opt.wad ? g_opt.wad : "(not given)");
+    fprintf(f, "target        %s:%s%s\ncommand      ", g_opt.host, g_opt.port,
+            ntohl(g_addr.sin_addr.s_addr) >> 24 == 127 ? " (loopback: same machine)" : "");
+    for (int i = 0; i < argc; i++)
+        fprintf(f, " %s", argv[i]);
+    fprintf(f, "\n");
+}
+
+static void usage(void)
+{
+    fprintf(stderr,
+"usage: doom-loadgen [options]\n"
+"  --host ADDR --port PORT   server (127.0.0.1:55029)\n"
+"  --clients N               players = threads = sockets, 1..%d (100)\n"
+"  --duration SEC            measured seconds (300)\n"
+"  --warmup SEC              seconds after MATCH_START not measured (10)\n"
+"  --rate HZ                 INPUT per second per player (35)\n"
+"  --timeout-ms MS           INPUT_ACK timeout (2000)\n"
+"  --join-timeout-ms MS      connect + WELCOME timeout (3000)\n"
+"  --start-timeout-ms MS     READY -> MATCH_START timeout (60000)\n"
+"  --sync hello|connect      what the barrier releases (hello)\n"
+"  --seed N                  bot seed (1)\n"
+"  --wad FILE                WAD file (must be readable)\n"
+"  --out DIR                 results (artifacts/loadgen-<time>-<pid>)\n"
+"transport: %s\n", LG_MAX_CLIENTS, LG_TRANSPORT);
+}
+
+static int parse_args(int argc, char **argv)
+{
+    static const struct option lo[] = {
+        { "host", 1, 0, 'h' }, { "port", 1, 0, 'p' }, { "clients", 1, 0, 'c' },
+        { "duration", 1, 0, 'd' }, { "warmup", 1, 0, 'w' }, { "rate", 1, 0, 'r' },
+        { "timeout-ms", 1, 0, 't' }, { "join-timeout-ms", 1, 0, 'j' },
+        { "start-timeout-ms", 1, 0, 'S' }, { "sync", 1, 0, 'm' },
+        { "seed", 1, 0, 's' }, { "out", 1, 0, 'o' }, { "wad", 1, 0, 'W' },
+        { 0, 0, 0, 0 } };
+    g_opt = (opts_t){ .host = "127.0.0.1", .port = "55029", .clients = 100, .seed = 1,
+                      .duration_s = 300, .warmup_s = 10, .hz = 35, .timeout_ms = 2000,
+                      .join_timeout_ms = 3000, .start_timeout_ms = 60000 };
+    int c;
+    while ((c = getopt_long(argc, argv, "", lo, NULL)) != -1) {
+        switch (c) {
+        case 'h': g_opt.host = optarg; break;
+        case 'p': g_opt.port = optarg; break;
+        case 'c': g_opt.clients = (unsigned)strtoul(optarg, NULL, 10); break;
+        case 'd': g_opt.duration_s = strtod(optarg, NULL); break;
+        case 'w': g_opt.warmup_s = strtod(optarg, NULL); break;
+        case 'r': g_opt.hz = strtod(optarg, NULL); break;
+        case 't': g_opt.timeout_ms = (uint32_t)strtoul(optarg, NULL, 10); break;
+        case 'j': g_opt.join_timeout_ms = (uint32_t)strtoul(optarg, NULL, 10); break;
+        case 'S': g_opt.start_timeout_ms = (uint32_t)strtoul(optarg, NULL, 10); break;
+        case 's': g_opt.seed = (unsigned)strtoul(optarg, NULL, 10); break;
+        case 'o': g_opt.out = optarg; break;
+        case 'W': g_opt.wad = optarg; break;
+        case 'm':
+            if (strcmp(optarg, "hello") == 0) g_opt.mode = MODE_HELLO_SYNC;
+            else if (strcmp(optarg, "connect") == 0) g_opt.mode = MODE_CONNECT_SYNC;
+            else return -1;
+            break;
+        default:
+            return -1;
+        }
+    }
+    if (optind != argc || g_opt.clients < 1 || g_opt.clients > LG_MAX_CLIENTS
+        || !(g_opt.duration_s > 0) || g_opt.warmup_s < 0
+        || !(g_opt.hz > 0 && g_opt.hz <= 70) || !g_opt.timeout_ms
+        || !g_opt.join_timeout_ms || !g_opt.start_timeout_ms
+        || g_opt.warmup_s + g_opt.duration_s > 86400)
+        return -1;
+    if (g_opt.wad && access(g_opt.wad, R_OK) != 0) {
+        fprintf(stderr, "loadgen: cannot read WAD %s: %s\n", g_opt.wad, strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+/* summary lines go both to stdout and summary.txt */
+static void out2(FILE *f, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    if (f) {
+        va_start(ap, fmt);
+        vfprintf(f, fmt, ap);
+        va_end(ap);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (parse_args(argc, argv) < 0) {
+        usage();
+        return 2;
+    }
+    struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *ai;
+    int rc = getaddrinfo(g_opt.host, g_opt.port, &hints, &ai);
+    if (rc != 0) {
+        fprintf(stderr, "loadgen: %s:%s: %s\n", g_opt.host, g_opt.port, gai_strerror(rc));
+        return 2;
+    }
+    memcpy(&g_addr, ai->ai_addr, sizeof g_addr);
+    freeaddrinfo(ai);
+
+    char started[32], outbuf[256], path[4096];
+    time_t wall = time(NULL);
+    struct tm tmv;
+    gmtime_r(&wall, &tmv);
+    strftime(started, sizeof started, "%Y-%m-%dT%H:%M:%SZ", &tmv);
+    if (!g_opt.out) {
+        char stamp[32];
+        strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+        snprintf(outbuf, sizeof outbuf, "artifacts/loadgen-%s-%d", stamp, (int)getpid());
+        g_opt.out = outbuf;
+    }
+    if (mkdir_p(g_opt.out) < 0) {
+        fprintf(stderr, "loadgen: cannot create %s: %s\n", g_opt.out, strerror(errno));
+        return 2;
+    }
+
+    unsigned n = g_opt.clients;
+    size_t cap = (size_t)(g_opt.hz * (g_opt.warmup_s + g_opt.duration_s)) + LG_PEND + 16;
+    size_t pcap = (size_t)((g_opt.warmup_s + g_opt.duration_s) / 2) + 16;
+    g_sess = calloc(n, sizeof *g_sess);
+    g_stats = calloc(n, sizeof *g_stats);
+    g_ping = calloc(n, sizeof *g_ping);
+    if (!g_sess || !g_stats || !g_ping) {
+        fprintf(stderr, "loadgen: out of memory\n");
+        return 2;
+    }
+    for (unsigned i = 0; i < n; i++) {
+        sess_t *s = &g_sess[i];
+        s->id = i;
+        s->fd = -1;
+        s->next_req = 1;
+        s->st = &g_stats[i];
+        s->ping = &g_ping[i];
+        s->rx = lgp_conn_new();
+        lgb_init(&s->bot, g_opt.seed * 1000003u + i);
+        if (!s->rx || lgs_thread_init(s->st, cap) < 0 || lgs_thread_init(s->ping, pcap) < 0) {
+            fprintf(stderr, "loadgen: out of memory\n");
+            return 2;
+        }
+    }
+
+    printf("loadgen: %u players -> %s:%s, sync=%s, warmup %.1f s, measure %.1f s, "
+           "%.1f Hz, seed %u\nloadgen: transport = %s\nloadgen: output %s\n",
+           n, g_opt.host, g_opt.port, mode_names[g_opt.mode], g_opt.warmup_s,
+           g_opt.duration_s, g_opt.hz, g_opt.seed, LG_TRANSPORT, g_opt.out);
+    fflush(stdout);
+
+    /* threads start with SIGINT/SIGTERM blocked: only main handles them */
+    sigset_t block, old;
+    sigemptyset(&block);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &block, &old);
+    pthread_barrier_init(&g_b_go, NULL, n + 1);
+    pthread_barrier_init(&g_b_joined, NULL, n + 1);
+    pthread_barrier_init(&g_b_started, NULL, n + 1);
+    pthread_barrier_init(&g_b_t0, NULL, n + 1);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, LG_STACK);
+    for (unsigned i = 0; i < n; i++) {
+        rc = pthread_create(&g_sess[i].th, &attr, sess_main, &g_sess[i]);
+        if (rc != 0) {      /* barriers count n threads: cannot go on */
+            fprintf(stderr, "loadgen: pthread_create %u: %s\n", i, strerror(rc));
+            _exit(2);
+        }
+    }
+    pthread_attr_destroy(&attr);
+    struct sigaction sa = { .sa_handler = on_stop_signal };
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+
+    /* --- join --- */
+    pthread_barrier_wait(&g_b_go);
+    pthread_barrier_wait(&g_b_joined);
+    unsigned joined = 0, by_join[J_COUNT] = { 0 };
+    uint64_t release = UINT64_MAX, first = UINT64_MAX, last = 0;
+    for (unsigned i = 0; i < n; i++) {
+        sess_t *s = &g_sess[i];
+        by_join[s->join]++;
+        joined += s->join == J_OK;
+        if (s->t_go_ns < release) release = s->t_go_ns;
+        if (s->t_send_ns && s->t_send_ns < first) first = s->t_send_ns;
+        if (s->t_send_ns > last) last = s->t_send_ns;
+    }
+    double spread_ms = last ? (last - first) / 1e6 : 0;
+    printf("join: %u/%u ok; HELLO send spread %.3f ms\n", joined, n, spread_ms);
+    for (int k = 2; k < J_COUNT; k++)
+        if (by_join[k])
+            printf("join: %u %s\n", by_join[k], join_names[k]);
+    printf("LG_EVENT joined ok=%u total=%u\n", joined, n);
+    fflush(stdout);
+
+    /* --- match start --- */
+    pthread_barrier_wait(&g_b_started);
+    unsigned started_n = 0;
+    for (unsigned i = 0; i < n; i++)
+        started_n += (unsigned)g_sess[i].started;
+    printf("LG_EVENT started ok=%u total=%u\n", started_n, joined);
+    fflush(stdout);
+    g_t0 = now_ns() + 50 * MS;
+    g_win_lo = g_t0 + (uint64_t)(g_opt.warmup_s * 1e9);
+    g_win_hi = g_t0 + (uint64_t)((g_opt.warmup_s + g_opt.duration_s) * 1e9);
+    pthread_barrier_wait(&g_b_t0);
+
+    /* --- run: one progress line per second --- */
+    uint64_t prev_sent = 0, prev_ok = 0, prev_snaps = 0, stop_ns = 0;
+    uint64_t tick = now_ns();
+    unsigned sec = 0;
+    while (atomic_load(&g_done) < n) {
+        if (stop_ns) {                      /* stopping: threads exit soon */
+            struct timespec nap = { 0, 20 * MS };
+            nanosleep(&nap, NULL);
+            continue;
+        }
+        tick += SEC;
+        while (now_ns() < tick && !atomic_load(&g_stop) && atomic_load(&g_done) < n) {
+            uint64_t left = tick - now_ns();
+            struct timespec nap = { 0, (long)(left < 50 * MS ? left : 50 * MS) };
+            nanosleep(&nap, NULL);
+        }
+        if (atomic_load(&g_stop) && !stop_ns) {
+            stop_ns = now_ns();
+            printf("loadgen: stop requested\n");
+        }
+        uint64_t sent = 0, ok = 0, tmo = 0, err = 0, snaps = 0;
+        for (unsigned i = 0; i < n; i++) {
+            sent += LGS_GET(&g_stats[i], sent);
+            ok += LGS_GET(&g_stats[i], ok);
+            tmo += LGS_GET(&g_stats[i], timeouts);
+            err += LGS_GET(&g_stats[i], errors);
+            snaps += atomic_load_explicit(&g_sess[i].snaps, memory_order_relaxed);
+        }
+        sec++;
+        uint64_t t = now_ns();
+        printf("[%4us] %-7s active %3u  input/s %5llu  ack/s %5llu  snap/s %5llu  "
+               "timeout %llu  error %llu\n", sec,
+               t < g_win_lo ? "warmup" : t < g_win_hi ? "measure" : "drain",
+               n - atomic_load(&g_done), (unsigned long long)(sent - prev_sent),
+               (unsigned long long)(ok - prev_ok), (unsigned long long)(snaps - prev_snaps),
+               (unsigned long long)tmo, (unsigned long long)err);
+        fflush(stdout);
+        prev_sent = sent;
+        prev_ok = ok;
+        prev_snaps = snaps;
+    }
+    for (unsigned i = 0; i < n; i++)
+        pthread_join(g_sess[i].th, NULL);
+    int interrupted = atomic_load(&g_stop) != 0;
+    if (interrupted && !stop_ns)
+        stop_ns = now_ns();
+
+    /* --- results --- */
+    uint64_t end = interrupted && stop_ns < g_win_hi ? stop_ns : g_win_hi;
+    lgs_window_t w = {
+        .window_start_ms = (uint32_t)(g_opt.warmup_s * 1000),
+        .window_end_ms = end > g_t0 ? (uint32_t)((end - g_t0) / MS) : 0,
+        .clients = started_n, .target_hz = g_opt.hz, .timeout_ms = g_opt.timeout_ms };
+    if (w.window_end_ms < w.window_start_ms)
+        w.window_end_ms = w.window_start_ms;
+    lgs_window_t pw = w;
+    pw.target_hz = 0.5;
+
+    unsigned lost = 0, silent = 0;
+    uint64_t late = 0, bad = 0, dead_acks = 0, snaps_win = 0, late_gaps = 0, tick_back = 0;
+    uint64_t max_gap = 0, shots = 0, hits = 0, kills = 0, deaths = 0, respawns = 0;
+    uint64_t errs[LGP_E_COUNT] = { 0 };
+    for (unsigned i = 0; i < n; i++) {
+        sess_t *s = &g_sess[i];
+        lost += (unsigned)s->lost;
+        silent += (unsigned)s->silence_lost;
+        late += s->late_replies;
+        bad += s->bad_replies;
+        dead_acks += s->acks_dead;
+        snaps_win += s->snaps_window;
+        late_gaps += s->late_gaps;
+        tick_back += s->tick_back;
+        if (s->max_gap_ns > max_gap) max_gap = s->max_gap_ns;
+        shots += s->shots; hits += s->hits; kills += s->kills;
+        deaths += s->deaths; respawns += s->respawns;
+        for (int k = 0; k < LGP_E_COUNT; k++)
+            errs[k] += s->err_by_code[k];
+    }
+    double win_s = (w.window_end_ms - w.window_start_ms) / 1000.0;
+    double snap_hz = win_s > 0 && started_n ? snaps_win / win_s / started_n : 0;
+
+    lgs_summary_t sum, psum;
+    int io_fail = 0;
+    lgs_summarize(g_stats, n, &w, &sum);
+    lgs_summarize(g_ping, n, &pw, &psum);
+    io_fail |= lgs_write_csv(g_stats, n, &w, g_opt.out) < 0;
+
+    FILE *f;
+    snprintf(path, sizeof path, "%s/env.txt", g_opt.out);
+    if ((f = fopen(path, "w")) != NULL) {
+        write_env(f, argc, argv, started);
+        io_fail |= fclose(f) != 0;
+    } else io_fail = 1;
+
+    snprintf(path, sizeof path, "%s/joins.csv", g_opt.out);
+    if ((f = fopen(path, "w")) != NULL) {
+        fprintf(f, "client,result,player_id,started,send_us,reply_us,join_rtt_us\n");
+        for (unsigned i = 0; i < n; i++) {
+            sess_t *s = &g_sess[i];     /* times relative to barrier release */
+            fprintf(f, "%u,%s,%d,%d,%.1f,%.1f,%.1f\n", i, join_names[s->join],
+                    s->join == J_OK ? s->player_id : -1, s->started,
+                    s->t_send_ns ? ((double)s->t_send_ns - release) / 1e3 : 0.0,
+                    s->t_reply_ns ? ((double)s->t_reply_ns - release) / 1e3 : 0.0,
+                    s->t_reply_ns ? (s->t_reply_ns - s->t_send_ns) / 1e3 : 0.0);
+        }
+        io_fail |= fclose(f) != 0;
+    } else io_fail = 1;
+
+    snprintf(path, sizeof path, "%s/summary.txt", g_opt.out);
+    f = fopen(path, "w");
+    io_fail |= f == NULL;
+    out2(f, "==== loadgen summary (%s)\n", LG_TRANSPORT);
+    out2(f, "joined            %u/%u (HELLO send spread %.3f ms)\n", joined, n, spread_ms);
+    for (int k = 2; k < J_COUNT; k++)
+        if (by_join[k])
+            out2(f, "  %-15s %u\n", join_names[k], by_join[k]);
+    out2(f, "started           %u/%u (MATCH_START received)\n", started_n, joined);
+    if (f) lgs_print_summary(f, &sum, &w);
+    lgs_print_summary(stdout, &sum, &w);
+    out2(f, "dead acks         %llu (accepted while dead)\n", (unsigned long long)dead_acks);
+    out2(f, "ping rtt          p50 %.3f ms  p95 %.3f ms  p99 %.3f ms  max %.3f ms  "
+            "n=%llu\n",
+         psum.p50_us / 1e3, psum.p95_us / 1e3, psum.p99_us / 1e3, psum.max_us / 1e3,
+         (unsigned long long)psum.ok);
+    out2(f, "snapshots         %.2f /s per player (target 10), max gap %.1f ms, "
+            "gaps >200 ms %llu, tick went back %llu\n", snap_hz, max_gap / 1e6,
+         (unsigned long long)late_gaps, (unsigned long long)tick_back);
+    out2(f, "combat            fire inputs %llu  hits %llu  kills %llu  deaths %llu  respawns %llu\n",
+         (unsigned long long)shots, (unsigned long long)hits, (unsigned long long)kills,
+         (unsigned long long)deaths, (unsigned long long)respawns);
+    for (int k = 1; k < LGP_E_COUNT; k++)
+        if (errs[k])
+            out2(f, "ERROR received    %s x%llu\n", lgp_error_name((unsigned)k),
+                 (unsigned long long)errs[k]);
+    out2(f, "lost connections  %u (%u by 6 s silence)\n", lost, silent);
+    out2(f, "late replies      %llu (after timeout)\nbad replies       %llu\n",
+         (unsigned long long)late, (unsigned long long)bad);
+    out2(f, "interrupted       %s\n", interrupted ? "yes" : "no");
+    if (f) io_fail |= fclose(f) != 0;
+
+    snprintf(path, sizeof path, "%s/summary.csv", g_opt.out);
+    if ((f = fopen(path, "w")) != NULL) {
+        fprintf(f, "key,value\ntransport,%s\nsync,%s\nrequested_clients,%u\n",
+                LG_TRANSPORT, mode_names[g_opt.mode], n);
+        fprintf(f, "joined,%u\nstarted,%u\nhello_spread_ms,%.3f\n", joined, started_n, spread_ms);
+        for (int k = 2; k < J_COUNT; k++)
+            fprintf(f, "join_%s,%u\n", join_names[k], by_join[k]);
+        lgs_write_summary_csv(f, &sum, &w);
+        fprintf(f, "ping_n,%llu\nping_p50_us,%u\nping_p95_us,%u\nping_max_us,%u\n",
+                (unsigned long long)psum.ok, psum.p50_us, psum.p95_us, psum.max_us);
+        fprintf(f, "snapshot_hz,%.3f\nsnapshot_max_gap_ms,%.1f\nsnapshot_late_gaps,%llu\n"
+                   "snapshot_tick_back,%llu\n", snap_hz, max_gap / 1e6,
+                (unsigned long long)late_gaps, (unsigned long long)tick_back);
+        fprintf(f, "fire_inputs,%llu\nhits,%llu\nkills,%llu\ndeaths,%llu\nrespawns,%llu\n",
+                (unsigned long long)shots, (unsigned long long)hits, (unsigned long long)kills,
+                (unsigned long long)deaths, (unsigned long long)respawns);
+        fprintf(f, "dead_acks,%llu\nlost_connections,%u\nsilence_lost,%u\n"
+                   "late_replies,%llu\nbad_replies,%llu\ninterrupted,%d\n",
+                (unsigned long long)dead_acks, lost, silent, (unsigned long long)late,
+                (unsigned long long)bad, interrupted);
+        for (int k = 1; k < LGP_E_COUNT; k++)
+            fprintf(f, "error_%s,%llu\n", lgp_error_name((unsigned)k),
+                    (unsigned long long)errs[k]);
+        io_fail |= fclose(f) != 0;
+    } else io_fail = 1;
+    printf("loadgen: results in %s\n", g_opt.out);
+
+    for (unsigned i = 0; i < n; i++) {
+        lgs_thread_free(&g_stats[i]);
+        lgs_thread_free(&g_ping[i]);
+        lgp_conn_free(g_sess[i].rx);
+    }
+    free(g_stats);
+    free(g_ping);
+    free(g_sess);
+
+    if (io_fail) {
+        fprintf(stderr, "loadgen: failed to write some result files\n");
+        return 2;
+    }
+    if (interrupted)
+        return 130;
+    return joined == n && started_n == n && lost == 0 ? 0 : 1;
+}
