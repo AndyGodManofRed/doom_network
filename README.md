@@ -19,7 +19,13 @@
 
 1. [現有 DOOM 入門](mine/doc/old_doom/README.md)：原版的運作方式，以及 4 人 P2P 多人連線。
 2. [改寫規劃總覽](mine/doc/our_doom/README.md)：目標、閱讀順序與分工。
-3. 依角色該讀哪些文件，見[改寫規劃總覽](mine/doc/our_doom/README.md)的文件清單與閱讀順序。
+3. 使用 AI 協助開發時，從下方的團隊協作快速入門開始。
+
+## AI 協作快速入門
+
+1. 在[任務板](mine/doc/our_doom/08_decisions_tasks.md)確認 Task ID、現任主責和依賴。A、B、C、D 分別在固定分支 `a`、`b`、`c`、`d` 工作。分支依現任主責決定，例如 A02 由 B 在 `b` 開發。
+2. 讓 AI 先讀 [AGENTS.md](AGENTS.md) 及[規劃索引](mine/doc/our_doom/plans/README.md)，再提出包含基準 commit、修改範圍和驗證方式的計畫。主責確認計畫版本，並在共用文件或團隊頻道公告任務及需協調的共享路徑後，再開始實作。
+3. 將核准內容和實際驗證結果存到角色目錄下的 `tasks/<ID>.md`。完成後由主責開 PR 到 `main-dev`，讓組員審查結果。計畫範本、接續方式和驗證失敗的處理見[協作流程](mine/doc/our_doom/07_ai_collaboration.md#開始一項任務)。
 
 ## 目錄結構
 
