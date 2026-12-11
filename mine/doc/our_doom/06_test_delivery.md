@@ -82,11 +82,27 @@ A撰寫啟動器，以D交付的CLI啟動原linuxxdoom，確認圖形端真正�
 
 正式100人基準採預設INFO與每秒摘要；另做短時間受限DEBUG診斷並分開記錄，必要時加一組相同負載的logging停用比較。報告明列設定及logger掉筆／I/O降級，不能只用日誌行數推估Server已處理多少請求。Logging不作Authentication／加密的替代證據。
 
-## 預計測試命令介面
+## Baseline 驗證與 PR 分類
 
-下列命令由B整合建置與Server、D提供圖形Client、A提供loadgen與啟動器；目前尚未實作，不能當成功結果：
+開始前依實際基準選可執行的檢查，在任務檔列出 commit、Linux 環境、命令與結果。每項檢查先分必要／選擇性，執行後記 PASS、FAIL、NOT RUN、BLOCKED 或 NOT APPLICABLE，附 exit code 或原因。既有失敗與本次造成的失敗分開記。有必要檢查未能通過就維持 BLOCKED，由人員確認是否調整驗收方案。
 
-A／D的早期TCP互通用 `make -C linuxdoom-1.10 test-mock-server`。個別客戶端可使用 [A07假Server的啟動命令](12_b_development_plan.md#第二階段-建置骨架與最小共用庫)，正式整合採以下入口。
+| PR 類別 | 驗證範圍 |
+| --- | --- |
+| 一般文件或規劃 | 檢查相對連結、Task ID／主責、核准狀態與內容一致性，並執行已有的通用必過檢查。對應功能依自己的驗收紀錄更新。 |
+| 程式、驗證控制或混合變更 | 依受影響範圍跑可重現建置、測試及契約檢查。共享契約、Makefile、測資、測試門檻及 CI 由適用的主責審查。 |
+| 發布至 `main` | 依發布計畫執行適用的 Linux 建置、整合、回歸與功能驗收。 |
+
+分類須檢查全部變更路徑，含刪除、重新命名前後路徑。只有全部落在團隊核准的非執行文件範圍才走文件流程。核心治理或共享契約即使使用 Markdown，也要取得相應核准；驗證控制變更依其影響執行適用的檢查。核准清單尚未建立時，逐項人工審查。
+
+## 現有驗證入口與 CI 導入
+
+在基準 `d32e8d5`，`make -C linuxdoom-1.10 all` 指向既有圖形程式 `linuxxdoom`，依[根 README](../../../README.md)準備 Linux 建置環境。A05／A06 的獨立 C 單元測試入口是 `bash linuxdoom-1.10/tests/a_unit_tests.sh`，其範圍是 bot 與統計，需 Linux GCC 及 ASan／UBSan。其餘測試從實際 checkout 的 `linuxdoom-1.10/tests/` 依任務選取。原型、mock 和單元測試的結果各自回報，正式多程序與 1＋99 驗收另取證。
+
+B 依 A07 統整原 Makefile。A／C／D 提供各自可重現的命令和依賴。先在人工審查採用適用的既有檢查，確認 Linux 環境和命令可在 CI 重現後，才逐步啟用建置與已實作的測試。待 `verify` 和整合測試可重現後再考慮設為必過。文件與程式 PR 的路由，以及失敗、取消、預期外略過的狀態，須由團隊驗證後才設定 required gate。
+
+### 預計的整合命令
+
+以下為 A07 與整合計畫的目標介面。A／D 預計以 `make -C linuxdoom-1.10 test-mock-server` 做早期 TCP 互通，詳見 [A07 假 Server 規劃](plans/B/development_plan.md#第二階段-建置骨架與最小共用庫)。以實際基準可用的 target、binary 和 CLI 決定驗證命令。
 
 ```bash
 make -C linuxdoom-1.10 all

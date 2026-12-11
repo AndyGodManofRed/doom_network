@@ -1,5 +1,8 @@
 # B Server 基礎與共用介面開發規劃
 
+- 主責：B｜來源基準：`d32e8d5`｜規劃內容來源：`6b56141`
+- 2026-12-11 由 B 確認移入角色規劃目錄。既有技術決策沿用[決策紀錄](../../08_decisions_tasks.md)，路線圖的整體核准與各任務的實作核准另行確認。
+
 本規劃供角色 B 安排 Server 基礎、公開協定、共用函式庫、Logging、IPC 傳輸與建置整合。現階段的主要結論是先凍結可由 A、C、D 消費的介面，再完成多程序 Server；不要讓其他成員等待完整 Server 才開始開發。
 
 截至 2026 年 12 月 9 日，任務板中的功能任務仍是 TODO。本規劃是執行順序與交付契約，不代表任何 API、測試或執行結果已完成。實作留在 `linuxdoom-1.10`，角色 B 使用固定分支 `b`，正常整合方向為 `b -> main-dev`。
@@ -318,7 +321,7 @@ dnet_result_t dnet_sendq_get_stats(
 
 #### Logging API 與關閉契約
 
-`n_log.h`的完整欄位定義以[Logging設計](11_logging.md)為準，第二階段固定下列handle式API：
+`n_log.h`的完整欄位定義以[Logging設計](../../11_logging.md)為準，第二階段固定下列handle式API：
 
 ```c
 typedef struct n_log n_log_t;
@@ -845,7 +848,7 @@ A／D先走公開協定、最小共用庫與假Server。C同步取得B03早期IP
 
 ## 每項任務的交付節奏
 
-每個任務保持可審查範圍，不在有未合併PR時繼續塞入下一個無關任務。開始前列出Task ID、檔案、依賴與驗證；完成後提供branch／commit、實際測試命令與結果、介面變更、未解缺口及一個正常與異常流程。
+每個任務保持可審查範圍。依[協作流程](../../07_ai_collaboration.md#開始一項任務)核准計畫、驗證並交接；正式任務狀態以任務板為準。
 
 任務先在 `b` 開發，經檢查、至少一位非作者review與B的原碼導讀後，才提出合併 `b -> main-dev` 的人工確認。push、PR與merge分別依協作規則取得授權；不直接提交到 `main` 或 `main-dev`。
 

@@ -41,7 +41,7 @@ Logging另由共用n_log提供每程序最多一個背景writer執行緒與有�
 3. Worker 驗證 Client frame，將加入或操作經 IPC 送到 Room。Room 成功配置 session 後，回到原 Worker，再發 WELCOME。
 4. Room 以 `CLOCK_MONOTONIC` 排程 35 Hz 模擬，累積相位產生 10 Hz 快照；35 與 10 不整除，不用固定每 3 tic 當作 10 Hz。
 5. 每個快照只送給各 Worker 一次，由 Worker 對自己的 Client 扇出。不得在 Room 中逐一阻塞等待 100 個 Client。
-6. Master 主迴圈首次接受 SIGINT／SIGTERM 關閉請求或判定 Room 故障時，以 `CLOCK_MONOTONIC` 記錄 `t0`，停止新加入並通知子程序。Worker 在排空期限內盡力送 SERVER_SHUTDOWN。Master 在 `t0` 後 5 秒內完成排空、必要的分階段終止、回收與 logger 關閉。時間線依 [B06 規劃](12_b_development_plan.md#b06五秒安全關閉)。
+6. Master 主迴圈首次接受 SIGINT／SIGTERM 關閉請求或判定 Room 故障時，以 `CLOCK_MONOTONIC` 記錄 `t0`，停止新加入並通知子程序。Worker 在排空期限內盡力送 SERVER_SHUTDOWN。Master 在 `t0` 後 5 秒內完成排空、必要的分階段終止、回收與 logger 關閉。時間線依 [B06 規劃](plans/B/development_plan.md#b06五秒安全關閉)。
 
 signal handler 只設旗標或寫 self-pipe，不在 handler 中做 logging、free 或等待。Master 用 `waitpid` 回收子程序，不遺留 zombie。
 
