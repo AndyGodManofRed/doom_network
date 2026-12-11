@@ -48,10 +48,10 @@ A 至 D 是角色代號，姓名還沒填。正式交付前要填上實際姓名
 
 | 角色 | 姓名／GitHub | 功能責任 | Logging 責任 | 成果 |
 | --- | --- | --- | --- | --- |
-| A | 待填 | 模擬與壓測：99 或 100 個無介面 Client、統計數據，以及「1 個圖形 + 99 個模擬」的啟動與清理流程 | 模擬與啟動／清理事件、負載摘要、保存 run 日誌 | 待實作 |
-| B | 待填 | Server 基礎：多程序、Worker、IPC 傳輸／格式／路由、自訂協定與共用 `libdnet.a`、建置與可靠性 | 實作共用的 `n_log`；接入 Master／Worker／IPC 事件 | 待實作 |
-| C | 待填 | DOOM headless 模式、Room、百人世界與射擊規則；Room 端 IPC 接線與資料轉換（B04） | 房間階段、擊殺／重生、tick 耗時、Room 端 IPC 異常 | 待實作 |
-| D | 待填 | 修改原 DOOM 成為圖形 Client：TCP／網路執行緒、快照顯示、HUD | 連線、READY／START、快照異常、失聯與退出 | 待實作 |
+| A | t115ab8044 | 模擬與壓測：99 或 100 個無介面 Client、統計數據，以及「1 個圖形 + 99 個模擬」的啟動與清理流程 | 模擬與啟動／清理事件、負載摘要、保存 run 日誌 | 待實作 |
+| B | AndyGodManofRed | Server 基礎：多程序、Worker、IPC 傳輸／格式／路由、自訂協定與共用 `libdnet.a`、建置與可靠性 | 實作共用的 `n_log`；接入 Master／Worker／IPC 事件 | 待實作 |
+| C | allentong30 | DOOM headless 模式、Room、百人世界與射擊規則；Room 端 IPC 接線與資料轉換（B04） | 房間階段、擊殺／重生、tick 耗時、Room 端 IPC 異常 | 待實作 |
+| D | HiDomesticCathicat | 修改原 DOOM 成為圖形 Client：TCP／網路執行緒、快照顯示、HUD | 連線、READY／START、快照異常、失聯與退出 | 待實作 |
 
 - Server 由 B、C 兩人負責。A 啟動的是 D 寫的圖形程式，A 不另寫圖形 Client。
 - 任務 ID 的字首不代表目前負責人：A01、A02、A03、A07 由 B 負責，B04 由 C 負責，D06 由 A 負責。以[任務板](mine/doc/our_doom/08_decisions_tasks.md)為準。
