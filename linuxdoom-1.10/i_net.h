@@ -96,17 +96,24 @@ typedef struct
 } i_netstats_t;
 
 // Prints "Error: ..." and exits with code 1. For command-line mistakes
-// found before the display is open: I_Error would call
-// I_ShutdownGraphics, which crashes when X was never initialised.
+// and start-up failures found before the display is open: I_Error would
+// call I_ShutdownGraphics, which crashes when X was never initialised.
 void I_NetClientArgError (const char* fmt, ...);
 
 // -connect <host> [-port <port>], parsed by I_InitNetwork.
 // D02a only checks the values; it does not connect.
 boolean I_NetClientConnectParms (const char** host, int* port);
 
+// Faults the stand-in can be told to produce, for the tests only.
+#define I_NETFAKE_NOFAULT	0
+#define I_NETFAKE_NOSTART	1	// the thread cannot be started
+#define I_NETFAKE_FLOOD		2	// fills the event queue, then goes
+					// silent: its failure report is lost
+
 // Starts the network thread with the fake source. fail_after > 0 makes
-// the stand-in report I_NETEV_DOWN after that many snapshots.
-boolean I_NetClientStartFake (int fail_after);
+// the stand-in report I_NETEV_DOWN after that many snapshots. fault is
+// one of I_NETFAKE_*. Returns false when the thread is not running.
+boolean I_NetClientStartFake (int fail_after, int fault);
 
 // Stops and joins the thread. Safe to call twice or without a start.
 void I_NetClientStop (void);
@@ -114,6 +121,10 @@ void I_NetClientStop (void);
 // Non-blocking. Each returns true when it filled its argument.
 boolean I_NetClientGetSnapshot (d_snapshot_t* out);
 boolean I_NetClientGetEvent (i_netevent_t* out);
+
+// True once a reliable event was lost because the event queue was full.
+// The link must then be treated as broken, like I_NETEV_DOWN.
+boolean I_NetClientOverflow (void);
 
 // Queues one message; when the queue is full the oldest input is dropped.
 void I_NetClientSend (const i_netout_t* msg);

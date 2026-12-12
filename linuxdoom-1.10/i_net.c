@@ -271,6 +271,7 @@ static i_netout_t	net_inbuf[NET_INPUT_CAP];
 
 // Written before the thread starts, read-only afterwards.
 static int		netfake_failafter;
+static int		netfake_fault;		// I_NETFAKE_*
 
 // Written by the signal handler, read by the main thread.
 static volatile sig_atomic_t	net_quitsignal;
@@ -440,6 +441,18 @@ static void* I_NetFakeThread (void* arg)
     ev.code = 0;
     I_NetQPostEvent (l, &ev);
 
+    if (netfake_fault == I_NETFAKE_FLOOD)
+    {
+	// Test fault: fill the event queue until one event is refused,
+	// then stop producing. The refused event stands for a failure
+	// report that never reached the main thread.
+	while (I_NetQPostEvent (l, &ev) == 0)
+	    ;
+	while (!I_NetQStopRequested (l))
+	    I_NetQWait (l, 1000);
+	return NULL;
+    }
+
     while (!I_NetQStopRequested (l))
     {
 	while (I_NetQRecvInput (l, &msg))
@@ -499,7 +512,7 @@ static void* I_NetFakeThread (void* arg)
 //
 // Main-thread side
 //
-boolean I_NetClientStartFake (int fail_after)
+boolean I_NetClientStartFake (int fail_after, int fault)
 {
     if (netlink_ready)
 	return false;
@@ -511,7 +524,10 @@ boolean I_NetClientStartFake (int fail_after)
 	return false;
 
     netfake_failafter = fail_after;
-    if (I_NetQStart (&netlink, I_NetFakeThread))
+    netfake_fault = fault;
+    // I_NETFAKE_NOSTART takes the same way out as a failed pthread_create.
+    if (fault == I_NETFAKE_NOSTART
+	|| I_NetQStart (&netlink, I_NetFakeThread))
     {
 	I_NetQDestroy (&netlink);
 	return false;
@@ -527,6 +543,11 @@ void I_NetClientStop (void)
 {
     if (netlink_ready)
 	I_NetQStop (&netlink);
+}
+
+boolean I_NetClientOverflow (void)
+{
+    return netlink_ready && I_NetQOverflowed (&netlink);
 }
 
 boolean I_NetClientGetSnapshot (d_snapshot_t* out)

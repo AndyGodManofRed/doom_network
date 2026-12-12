@@ -12,6 +12,8 @@
  *      orders are kept, counters add up, snapshots are never torn
  *   3. start/stop repeated, including a thread asleep in a long wait
  *   4. SIGTERM reaches the main thread, not the network thread
+ *   5. a full event queue: the failure report is refused, and the
+ *      consumer still learns about it from the overflow flag
  *
  * Exit code 0 when every check passed.
  */
@@ -433,6 +435,88 @@ static void test_signal (void)
 }
 
 
+/* ---- 5. full event queue ---- */
+#define EV_DOWN		0xdead0000u
+
+/* Posts until one event is refused, then goes silent like a source
+ * that has stopped. The refused event stands for its failure report. */
+static void* flood_thread (void* arg)
+{
+    i_netlink_t* l = arg;
+    ev_t ev;
+
+    ev.seq = 1;
+    while (I_NetQPostEvent (l, &ev) == 0)
+	ev.seq++;
+    while (!I_NetQStopRequested (l))
+	I_NetQWait (l, 1000);
+    return NULL;
+}
+
+static void test_overflow (void)
+{
+    i_netqstats_t st;
+    ev_t ev;
+    int ok, lost, saw_down, polls, got;
+    double t0;
+
+    printf ("== 5. full event queue\n");
+
+    /* one thread: the flag survives draining the queue */
+    link_init ();
+    ok = 1;
+    ok &= I_NetQOverflowed (&lk) == 0;
+    for (uint32_t i = 1; i <= EV_CAP; i++)
+    {
+	ev.seq = i;
+	ok &= I_NetQPostEvent (&lk, &ev) == 0;
+    }
+    ok &= I_NetQOverflowed (&lk) == 0;
+    ev.seq = EV_DOWN;
+    ok &= I_NetQPostEvent (&lk, &ev) == -1;
+    saw_down = 0;
+    while (I_NetQGetEvent (&lk, &ev))
+	saw_down |= ev.seq == EV_DOWN;
+    ok &= !saw_down;
+    ok &= I_NetQOverflowed (&lk) == 1;
+    ev.seq = 1;
+    ok &= I_NetQPostEvent (&lk, &ev) == 0;	/* room again ... */
+    ok &= I_NetQOverflowed (&lk) == 1;		/* ... flag stays */
+    CHECK (ok, "refused failure report: not in the queue, overflow flag"
+	   " stays set after the queue is drained");
+    I_NetQDestroy (&lk);
+
+    /* two threads: a consumer that handles events and then checks the
+     * flag, like the client does every tic, stops within the deadline */
+    link_init ();
+    ok = I_NetQStart (&lk, flood_thread) == 0;
+    lost = polls = got = 0;
+    t0 = now_s ();
+    while (ok && !lost && now_s () - t0 < 5.0)
+    {
+	struct timespec ts = { 0, 1000000 };
+
+	polls++;
+	while (I_NetQGetEvent (&lk, &ev))
+	    got++;
+	lost = I_NetQOverflowed (&lk);
+	if (!lost)
+	    nanosleep (&ts, NULL);
+    }
+    CHECK (ok && lost && got >= 1,
+	   "consumer saw the overflow after %d poll(s) in %.3f s, having"
+	   " read %d event(s)", polls, now_s () - t0, got);
+    ok = I_NetQStop (&lk) == 1;
+    I_NetQGetStats (&lk, &st);
+    CHECK (ok && st.overflow == 1 && st.ev_refused >= 1
+	   && st.ev_pushed == st.ev_popped + lk.events.count,
+	   "flooding thread joined; refused=%lu pushed=%lu popped=%lu",
+	   (unsigned long) st.ev_refused, (unsigned long) st.ev_pushed,
+	   (unsigned long) st.ev_popped);
+    I_NetQDestroy (&lk);
+}
+
+
 int main (void)
 {
     double t0 = now_s ();
@@ -442,6 +526,7 @@ int main (void)
     test_stress ();
     test_lifecycle ();
     test_signal ();
+    test_overflow ();
 
     printf ("%.1f s\n", now_s () - t0);
     if (fails)

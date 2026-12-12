@@ -173,6 +173,29 @@ else
     fail "link-down path: rc=$rc (see $OUT/linkdown.log)"
 fi
 
+echo "== 6b. a lost reliable event (full event queue) ends the session"
+# No tic limit on purpose: without the overflow check the client would
+# wait for an I_NETEV_DOWN that never arrives, and timeout gives rc 124.
+DISPLAY="$DISP" timeout -k 5 20 "$BIN" -fakesnap_thread -fakesnap_thread_flood </dev/null >"$OUT/overflow.log" 2>&1
+rc=$?
+s2=$(grep '^d02 summary:' "$OUT/overflow.log")
+echo "$s2"
+if [ "$rc" -eq 3 ] && [ "$(field reason "$s2")" = event_overflow ] && [ "$(field overflow "$s2")" = 1 ] \
+   && [ "$(field thread_joined "$s2")" = 1 ]; then
+    pass "exit code 3, reason event_overflow, thread joined, no wait for a lost I_NETEV_DOWN"
+else
+    fail "event overflow path: rc=$rc (see $OUT/overflow.log)"
+fi
+
+echo "== 6c. the thread cannot be started, before the display is open"
+DISPLAY="$DISP" timeout -k 5 15 "$BIN" -fakesnap_thread -fakesnap_thread_nostart </dev/null >"$OUT/nostart.log" 2>&1
+rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'cannot start the network thread' "$OUT/nostart.log"; then
+    pass "start failure -> message and exit code 1, no crash"
+else
+    fail "start failure path: rc=$rc (see $OUT/nostart.log)"
+fi
+
 echo "== 7. -connect and -port are checked; D02a does not connect"
 # expect_error NAME PATTERN ARGS...: must end by itself with exit code 1
 expect_error() {

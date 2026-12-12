@@ -644,9 +644,10 @@ static unsigned	client_inputseq;
 #define CLIENT_END_TICLIMIT	0
 #define CLIENT_END_SIGNAL	1
 #define CLIENT_END_LINKDOWN	2
+#define CLIENT_END_OVERFLOW	3	// a reliable event was lost
 static const char*	client_endnames[] =
 {
-    "ticlimit", "signal", "link_down"
+    "ticlimit", "signal", "link_down", "event_overflow"
 };
 
 
@@ -1075,7 +1076,8 @@ static void D_ClientFinish (int reason)
 
     I_ShutdownSound ();
     I_ShutdownGraphics ();
-    exit (reason == CLIENT_END_LINKDOWN ? 3 : 0);
+    exit (reason == CLIENT_END_LINKDOWN
+	  || reason == CLIENT_END_OVERFLOW ? 3 : 0);
 }
 
 
@@ -1126,6 +1128,16 @@ D_ClientThreadTic
 		    " (code %d)\n", ev.code);
 	    D_ClientFinish (CLIENT_END_LINKDOWN);
 	}
+    }
+
+    // A full event queue refuses new events. The refused one may have
+    // been I_NETEV_DOWN, so waiting for it could last forever: a lost
+    // reliable event ends the session the same way a broken link does.
+    if (I_NetClientOverflow ())
+    {
+	printf ("D_ClientThreadTic: a reliable network event was lost"
+		" (event queue overflow)\n");
+	D_ClientFinish (CLIENT_END_OVERFLOW);
     }
 
     if (!I_NetClientGetSnapshot (snap))
@@ -1292,10 +1304,21 @@ static void D_ClientCheckParms (void)
 
     if (client_threadsource)
     {
+	int	fault = I_NETFAKE_NOFAULT;
+
+	// Test faults of the stand-in, see i_net.h.
+	if (M_CheckParm ("-fakesnap_thread_nostart"))
+	    fault = I_NETFAKE_NOSTART;
+	else if (M_CheckParm ("-fakesnap_thread_flood"))
+	    fault = I_NETFAKE_FLOOD;
+
 	p = M_CheckParm ("-fakesnap_thread_fail");
 	p = (p && p < myargc-1) ? atoi (myargv[p+1]) : 0;
-	if (!I_NetClientStartFake (p > 0 ? p : 0))
-	    I_Error ("D_ClientCheckParms: cannot start the network thread");
+	// The display is not open yet: I_Error would crash in
+	// I_ShutdownGraphics, so leave the way argument errors do.
+	if (!I_NetClientStartFake (p > 0 ? p : 0, fault))
+	    I_NetClientArgError ("D_ClientCheckParms: cannot start the"
+				 " network thread");
 	printf ("D_ClientCheckParms: fake source runs on the network"
 		" thread\n");
     }

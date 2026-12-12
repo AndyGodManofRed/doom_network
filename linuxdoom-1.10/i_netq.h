@@ -262,6 +262,19 @@ static inline int I_NetQGetEvent (i_netlink_t* l, void* out)
     return got;
 }
 
+// Main thread: 1 once any reliable event was refused. It stays 1 after
+// the queue is drained, because the lost event may have been the one
+// that reported the failure. Check it every time events are handled.
+static inline int I_NetQOverflowed (i_netlink_t* l)
+{
+    int		lost;
+
+    pthread_mutex_lock (&l->lock);
+    lost = l->overflow;
+    pthread_mutex_unlock (&l->lock);
+    return lost;
+}
+
 
 //
 // inputs: main -> net
