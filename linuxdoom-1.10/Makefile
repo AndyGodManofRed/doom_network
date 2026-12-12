@@ -20,7 +20,12 @@ endif
 O=linux
 
 PROTO_TEST = $(O)/tests/a01_proto_contract_test
-PROTO_TEST_SOURCES = tests/a01_proto_contract_test.c tests/a01_proto_vectors.c
+PROTO_FRAME_TEST = $(O)/tests/a02_proto_frame_test
+PROTO_BODY_TEST = $(O)/tests/a02_proto_body_test
+PROTO_SMOKES = $(addprefix $(O)/tests/,a02_proto_server_smoke a02_proto_loadgen_smoke a02_proto_client_smoke)
+PROTO_TESTS = $(PROTO_TEST) $(PROTO_FRAME_TEST) $(PROTO_BODY_TEST) $(PROTO_SMOKES)
+PROTO_CODEC_OBJS = $(addprefix $(O)/tests/,n_proto.o n_proto_body.o n_crc.o)
+PROTO_TEST_VECTORS = tests/a01_proto_vectors.c
 PROTO_TEST_HEADERS = n_types.h n_proto.h tests/a01_proto_vectors.h
 PROTO_TEST_CFLAGS = -std=gnu11 -Wall -Wextra -Wpedantic -Werror
 CHECK_PROTO_HEADER = $(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) -I. -x c -fsyntax-only -
@@ -89,14 +94,17 @@ OBJS=				\
 		$(O)/info.o				\
 		$(O)/sounds.o
 
+CLIENT_OBJS = $(OBJS) $(O)/i_main.o
+CLIENT_DEPS = $(CLIENT_OBJS:.o=.d)
+
 all:	 $(O)/linuxxdoom
 
 .PHONY: all clean test-proto
 
 clean:
-	rm -f $(OBJS) $(O)/i_main.o $(O)/linuxxdoom $(PROTO_TEST)
+	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(PROTO_CODEC_OBJS)
 
-test-proto: $(PROTO_TEST)
+test-proto: $(PROTO_TESTS)
 	@set -e; for header in n_types.h n_proto.h; do \
 		printf '#include "%s"\n' "$$header" | $(CHECK_PROTO_HEADER); \
 		printf '#include <arpa/inet.h>\n#include "%s"\n' "$$header" | $(CHECK_PROTO_HEADER); \
@@ -105,20 +113,35 @@ test-proto: $(PROTO_TEST)
 	@printf '%s\n' '#include "doomtype.h"' '#include <arpa/inet.h>' '#include "n_proto.h"' \
 		| $(CHECK_PROTO_HEADER) -DLINUX
 	@echo 'A01 public headers: 7 include checks passed'
-	"$(abspath $(PROTO_TEST))"
+	@set -e; for test in $(abspath $(PROTO_TESTS)); do "$$test"; done
 
-$(PROTO_TEST): $(PROTO_TEST_SOURCES) $(PROTO_TEST_HEADERS) Makefile | $(O)/tests
-	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(PROTO_TEST_SOURCES) -o $@
+$(PROTO_TEST): tests/a01_proto_contract_test.c $(PROTO_TEST_VECTORS) $(PROTO_TEST_HEADERS) Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+$(PROTO_CODEC_OBJS): $(O)/tests/%.o: %.c n_proto.h n_types.h Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) -c $< -o $@
+
+$(O)/tests/n_proto.o $(O)/tests/n_proto_body.o: n_proto_internal.h
+$(O)/tests/n_proto.o $(O)/tests/n_crc.o: n_crc_internal.h
+
+$(PROTO_FRAME_TEST) $(PROTO_BODY_TEST) $(PROTO_SMOKES): $(O)/tests/%: tests/%.c $(PROTO_CODEC_OBJS) n_proto.h n_types.h Makefile
+	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(filter %.c %.o,$^) -o $@
+
+$(PROTO_FRAME_TEST) $(PROTO_BODY_TEST): $(PROTO_TEST_VECTORS) tests/a01_proto_vectors.h
+$(O)/tests/a02_proto_client_smoke: doomtype.h
 
 $(O) $(O)/tests:
 	mkdir -p $@
 
-$(O)/linuxxdoom:	$(OBJS) $(O)/i_main.o
-	$(CC) $(CFLAGS) $(PTHREAD_FLAGS) $(LDFLAGS) $(OBJS) $(O)/i_main.o \
+$(O)/linuxxdoom:	$(CLIENT_OBJS)
+	$(CC) $(CFLAGS) $(PTHREAD_FLAGS) $(LDFLAGS) $(CLIENT_OBJS) \
 	-o $(O)/linuxxdoom $(LIBS)
 
-$(O)/%.o:	%.c | $(O)
-	$(CC) $(CFLAGS) $(DEFAULT_CSTD) $(PTHREAD_FLAGS) -c $< -o $@
+# Rebuild existing objects once when this rule first adds dependency files.
+$(O)/%.o:	%.c Makefile | $(O)
+	$(CC) $(CFLAGS) $(DEFAULT_CSTD) $(PTHREAD_FLAGS) -MMD -MP -c $< -o $@
+
+-include $(CLIENT_DEPS)
 
 #############################################################
 #
