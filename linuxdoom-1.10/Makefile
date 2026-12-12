@@ -24,11 +24,18 @@ PROTO_FRAME_TEST = $(O)/tests/a02_proto_frame_test
 PROTO_BODY_TEST = $(O)/tests/a02_proto_body_test
 PROTO_SMOKES = $(addprefix $(O)/tests/,a02_proto_server_smoke a02_proto_loadgen_smoke a02_proto_client_smoke)
 PROTO_TESTS = $(PROTO_TEST) $(PROTO_FRAME_TEST) $(PROTO_BODY_TEST) $(PROTO_SMOKES)
-PROTO_CODEC_OBJS = $(addprefix $(O)/tests/,n_proto.o n_proto_body.o n_crc.o)
 PROTO_TEST_VECTORS = tests/a01_proto_vectors.c
 PROTO_TEST_HEADERS = n_types.h n_proto.h tests/a01_proto_vectors.h
 PROTO_TEST_CFLAGS = -std=gnu11 -Wall -Wextra -Wpedantic -Werror
 CHECK_PROTO_HEADER = $(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) -I. -x c -fsyntax-only -
+
+COMMON_TESTS = $(addprefix $(O)/tests/,a03_time_test a03_hash_test a03_sendq_test)
+COMMON_TEST_CFLAGS ?= -std=gnu11 -Wall -Wextra -Wpedantic -Werror
+DNET_OBJS = $(addprefix $(O)/common/,n_proto.o n_proto_body.o n_crc.o n_time.o n_hash.o n_socket.o)
+DNET_DEPS = $(DNET_OBJS:.o=.d)
+DNET_LIB = $(O)/lib/libdnet.a
+DNET_CFLAGS ?= -std=gnu11 -Wall -Wextra -Wpedantic
+DNET_LIBS = -lcrypto $(PTHREAD_FLAGS)
 
 # not too sophisticated dependency
 OBJS=				\
@@ -99,10 +106,21 @@ CLIENT_DEPS = $(CLIENT_OBJS:.o=.d)
 
 all:	 $(O)/linuxxdoom
 
-.PHONY: all clean test-proto
+.PHONY: all clean lib test-proto test-common
 
 clean:
-	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(PROTO_CODEC_OBJS)
+	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(COMMON_TESTS)
+	rm -f $(DNET_OBJS) $(DNET_DEPS) $(DNET_LIB) $(DNET_LIB).tmp
+
+lib: $(DNET_LIB)
+
+$(DNET_LIB): $(DNET_OBJS) Makefile | $(O)/lib
+	rm -f $@.tmp
+	$(AR) rcs $@.tmp $(DNET_OBJS)
+	mv -f $@.tmp $@
+
+$(DNET_OBJS): $(O)/common/%.o: %.c Makefile | $(O)/common
+	$(CC) $(CPPFLAGS) $(DNET_CFLAGS) -MMD -MP -c $< -o $@
 
 test-proto: $(PROTO_TESTS)
 	@set -e; for header in n_types.h n_proto.h; do \
@@ -118,19 +136,30 @@ test-proto: $(PROTO_TESTS)
 $(PROTO_TEST): tests/a01_proto_contract_test.c $(PROTO_TEST_VECTORS) $(PROTO_TEST_HEADERS) Makefile | $(O)/tests
 	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(filter %.c,$^) -o $@
 
-$(PROTO_CODEC_OBJS): $(O)/tests/%.o: %.c n_proto.h n_types.h Makefile | $(O)/tests
-	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) -c $< -o $@
-
-$(O)/tests/n_proto.o $(O)/tests/n_proto_body.o: n_proto_internal.h
-$(O)/tests/n_proto.o $(O)/tests/n_crc.o: n_crc_internal.h
-
-$(PROTO_FRAME_TEST) $(PROTO_BODY_TEST) $(PROTO_SMOKES): $(O)/tests/%: tests/%.c $(PROTO_CODEC_OBJS) n_proto.h n_types.h Makefile
-	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(filter %.c %.o,$^) -o $@
+$(PROTO_FRAME_TEST) $(PROTO_BODY_TEST) $(PROTO_SMOKES): $(O)/tests/%: tests/%.c $(DNET_LIB) n_proto.h n_types.h Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(filter %.c,$^) $(DNET_LIB) $(DNET_LIBS) -o $@
 
 $(PROTO_FRAME_TEST) $(PROTO_BODY_TEST): $(PROTO_TEST_VECTORS) tests/a01_proto_vectors.h
-$(O)/tests/a02_proto_client_smoke: doomtype.h
+$(O)/tests/a02_proto_server_smoke: n_socket.h
+$(O)/tests/a02_proto_loadgen_smoke: n_hash.h
+$(O)/tests/a02_proto_client_smoke: doomtype.h n_time.h
 
-$(O) $(O)/tests:
+test-common: $(COMMON_TESTS)
+	@set -e; for test in $(abspath $(COMMON_TESTS)); do "$$test"; done
+
+$(O)/tests/a03_time_test: tests/a03_time_test.c $(DNET_LIB) n_time.h Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG $< $(DNET_LIB) $(DNET_LIBS) \
+	    -Wl,--wrap=clock_gettime -o $@
+
+$(O)/tests/a03_hash_test: tests/a03_hash_test.c $(DNET_LIB) n_hash.h Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG $< $(DNET_LIB) $(DNET_LIBS) \
+	    -Wl,--wrap=open,--wrap=read,--wrap=EVP_DigestInit_ex,--wrap=EVP_DigestUpdate,--wrap=EVP_DigestFinal_ex -o $@
+
+$(O)/tests/a03_sendq_test: tests/a03_sendq_test.c $(DNET_LIB) n_socket.h n_proto.h Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG $< $(DNET_LIB) $(DNET_LIBS) \
+	    -Wl,--wrap=send,--wrap=malloc -o $@
+
+$(O) $(O)/tests $(O)/common $(O)/lib:
 	mkdir -p $@
 
 $(O)/linuxxdoom:	$(CLIENT_OBJS)
@@ -141,7 +170,7 @@ $(O)/linuxxdoom:	$(CLIENT_OBJS)
 $(O)/%.o:	%.c Makefile | $(O)
 	$(CC) $(CFLAGS) $(DEFAULT_CSTD) $(PTHREAD_FLAGS) -MMD -MP -c $< -o $@
 
--include $(CLIENT_DEPS)
+-include $(CLIENT_DEPS) $(DNET_DEPS)
 
 #############################################################
 #
