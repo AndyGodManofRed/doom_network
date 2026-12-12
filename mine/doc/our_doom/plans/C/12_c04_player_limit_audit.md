@@ -30,7 +30,7 @@
 | 9 | `st_stuff.c:1170` | 狀態列背景讀取 `STFB<consoleplayer>`，WAD 只有 `STFB0` 到 `STFB3` | Client 的玩家編號 ≥ 4 時，啟動就 `I_Error`。Server 的 consoleplayer 是 0，不受影響 |
 | 10 | `am_map.c:1244`、`1275` | 自動地圖顏色陣列 `their_colors` 只有 4 個，以最多 `MAXPLAYERS` 的索引讀取 | 越界讀取 |
 | 11 | `hu_stuff.c:79`、`559` | `player_names` 只有 4 個，聊天訊息以 `player_names[i]` 讀取 | 越界；新模式停用聊天，但仍要確保不會觸發 |
-| 12 | `wi_stuff.c:1698-1702` | 過關畫面載入 `STPB%d`、`WIBP%d` 共 `MAXPLAYERS` 張，WAD 只有 4 張 | 進入過關畫面時當掉；新模式不過關 |
+| 12 | `wi_stuff.c:1698-1702` | 過關畫面載入 `STPB%d`、`WIBP%d` 共 `MAXPLAYERS` 張，WAD 只有 4 張 | 進入過關畫面時當掉；新模式不過關。補註（2026-12-12）：改成 `MAXPLAYERS=100` 後，舊單機過關也會觸發（D 於 PR #9 實測，C04 以 headless 重現為 `STPB4 not found`）。C04 依 D 的條件把載入與釋放迴圈限制在前 4 張；過關畫面畫出 4 名以上玩家仍會越界，由 C02 停用出口 |
 | 13 | `r_things.h:31` | `MAXVISSPRITES 128` | 100 人加屍體可能超過，屬於 D05 |
 
 ## 三、看似可疑但確認無問題

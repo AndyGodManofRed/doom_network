@@ -179,7 +179,7 @@ typedef struct
     int		sitems;
     int		ssecret;
     int		stime; 
-    int		frags[4];
+    int		frags[MAXPLAYERS];	// C04: was 4; wi_stuff.c reads MAXPLAYERS
     int		score;	// current score on entry, modified on return
   
 } wbplayerstruct_t;

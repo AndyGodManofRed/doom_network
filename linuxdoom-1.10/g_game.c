@@ -838,8 +838,6 @@ void G_PlayerReborn (int player)
 // at the given mapthing_t spot  
 // because something is occupying it 
 //
-void P_SpawnPlayer (mapthing_t* mthing); 
- 
 boolean
 G_CheckSpot
 ( int		playernum,
@@ -855,8 +853,11 @@ G_CheckSpot
     if (!players[playernum].mo)
     {
 	// first spawn of level, before corpses
+	// C04: skip numbers that are not in the game or have no body yet;
+	// their mo is NULL or left over from an earlier level.
 	for (i=0 ; i<playernum ; i++)
-	    if (players[i].mo->x == mthing->x << FRACBITS
+	    if (playeringame[i] && players[i].mo
+		&& players[i].mo->x == mthing->x << FRACBITS
 		&& players[i].mo->y == mthing->y << FRACBITS)
 		return false;	
 	return true;
@@ -890,6 +891,38 @@ G_CheckSpot
 
 
 //
+// G_FallbackSpot
+// C04 interim: a legal place for a player when no free spot was found.
+// The map records player starts only for thing types 1-4, so
+// playerstarts[4..MAXPLAYERS-1] stay all zero and must not be used.
+// Players placed here may stand on top of each other; C07 replaces
+// this with waiting for a free spot.
+//
+static mapthing_t* G_FallbackSpot (int playernum)
+{
+    int		i;
+    int		selections;
+
+    // the player's own start, if the map recorded one
+    if (playerstarts[playernum].type == playernum+1)
+	return &playerstarts[playernum];
+
+    // otherwise share the deathmatch starts in turn
+    selections = deathmatch_p - deathmatchstarts;
+    if (selections > 0)
+	return &deathmatchstarts[playernum % selections];
+
+    // otherwise any recorded player start
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (playerstarts[i].type == i+1)
+	    return &playerstarts[i];
+
+    I_Error ("G_FallbackSpot: no player start for player %i", playernum);
+    return NULL;
+}
+
+
+//
 // G_DeathMatchSpawnPlayer 
 // Spawns a player at one of the random death match spots 
 // called at level load and each death 
@@ -908,14 +941,15 @@ void G_DeathMatchSpawnPlayer (int playernum)
 	i = P_Random() % selections; 
 	if (G_CheckSpot (playernum, &deathmatchstarts[i]) ) 
 	{ 
-	    deathmatchstarts[i].type = playernum+1; 
-	    P_SpawnPlayer (&deathmatchstarts[i]); 
+	    // C04: pass the player number instead of writing it into
+	    // the map's spot as a thing type.
+	    P_SpawnPlayerAt (playernum, &deathmatchstarts[i]);
 	    return; 
 	} 
     } 
  
     // no good spot, so the player will probably get stuck 
-    P_SpawnPlayer (&playerstarts[playernum]); 
+    P_SpawnPlayerAt (playernum, G_FallbackSpot (playernum));
 } 
 
 //
@@ -944,25 +978,27 @@ void G_DoReborn (int playernum)
 	    return; 
 	} 
 		 
-	if (G_CheckSpot (playernum, &playerstarts[playernum]) ) 
+	// C04: only starts the map recorded (type == index+1) are real;
+	// the others are zero-filled.
+	if (playerstarts[playernum].type == playernum+1
+	    && G_CheckSpot (playernum, &playerstarts[playernum]) )
 	{ 
-	    P_SpawnPlayer (&playerstarts[playernum]); 
+	    P_SpawnPlayerAt (playernum, &playerstarts[playernum]);
 	    return; 
 	}
 	
 	// try to spawn at one of the other players spots 
 	for (i=0 ; i<MAXPLAYERS ; i++)
 	{
-	    if (G_CheckSpot (playernum, &playerstarts[i]) ) 
+	    if (playerstarts[i].type == i+1
+		&& G_CheckSpot (playernum, &playerstarts[i]) )
 	    { 
-		playerstarts[i].type = playernum+1;	// fake as other player 
-		P_SpawnPlayer (&playerstarts[i]); 
-		playerstarts[i].type = i+1;		// restore 
+		P_SpawnPlayerAt (playernum, &playerstarts[i]);
 		return; 
 	    }	    
 	    // he's going to be inside something.  Too bad.
 	}
-	P_SpawnPlayer (&playerstarts[playernum]); 
+	P_SpawnPlayerAt (playernum, G_FallbackSpot (playernum));
     } 
 } 
  
