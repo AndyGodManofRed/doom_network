@@ -472,6 +472,13 @@ static int spawn(child_t *c, char *const argv[])
         signal(SIGCHLD, SIG_DFL);
         sigemptyset(&none);
         sigprocmask(SIG_SETMASK, &none, NULL);
+        /* DOOM's i_sound.c writes to fd 0 with no sound device; a stdin
+         * nobody reads would block the client, so give it /dev/null */
+        int nul = open("/dev/null", O_RDONLY);
+        if (nul >= 0 && nul != STDIN_FILENO) {
+            dup2(nul, STDIN_FILENO);
+            close(nul);
+        }
         dup2(p[1], STDOUT_FILENO);
         dup2(p[1], STDERR_FILENO);
         execvp(argv[0], argv);

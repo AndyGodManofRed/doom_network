@@ -49,7 +49,8 @@ gcc $CFLAGS -o "$OUT/doom-loadgen" "$DOOMDIR/n_loadgen.c" "$DOOMDIR/n_lgstats.c"
 
 echo "== 1. normal run, client forks a child"
 start_room 99
-FAKE_SPAWN_CHILD=1 run 1-normal --duration 3
+# launcher stdin is a regular file here; the client must still get /dev/null
+FAKE_SPAWN_CHILD=1 run 1-normal --duration 3 < "$0"
 sed 's/^/    /' "$D.out" | grep -E 'launcher|LG_EVENT' | head -20
 kid=$(sed -n 's/^fake_child pid=//p' "$D/client.log")
 check '[ $rc -eq 0 ]' "exit 0 (got $rc)"
@@ -57,6 +58,7 @@ check 'grep -q "bots joined: 99/99" "$D/launcher.log"' "99/99 bots joined"
 check 'grep -q "room check ok: 99 players" "$D/launcher.log"' "ROOM_STATUS and MATCH_START show 99 players"
 check 'grep -q "^client_ready" "$D/client.log" && grep -q "client ready" "$D/launcher.log"' "client ready seen"
 check 'grep -q "DNET_RUN_ID=run-" "$D/client.log"' "client got DISPLAY and DNET_RUN_ID"
+check 'grep -qx "fake_stdin=/dev/null" "$D/client.log"' "client stdin is /dev/null"
 check '[ -s "$D/loadgen/summary.csv" ]' "loadgen results saved"
 check 'gone "$(pid_of client "$D")" && gone "$kid"' "client and its child are gone"
 
