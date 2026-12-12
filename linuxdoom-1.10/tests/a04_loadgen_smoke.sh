@@ -70,6 +70,11 @@ check '[ "$(kv snapshot_tick_back "$D")" = 0 ]' "server_tick never went back"
 check '[ "$(kv ping_n "$D")" -gt 0 ]' "PING RTT measured ($(kv ping_n "$D") samples)"
 check '[ "$(kv hits "$D")" -gt 0 ] && [ "$(kv kills "$D")" -gt 0 ]' "bots hit and kill each other"
 check '[ "$(kv respawns "$D")" -gt 0 ]' "bots respawn"
+# fatal shots come as KILL only, so loadgen must count them as hits too
+stop_room
+rh=$(grep FAKE_ROOM_EXIT "$RUNS/room.log" | tail -1 | sed 's/.* hits=\([0-9]*\).*/\1/')
+lh=$(kv hits "$D")
+check '[ "$lh" -le "$rh" ] && [ $((lh * 100)) -ge $((rh * 98)) ]' "loadgen hits $lh within 2% of room hits $rh"
 
 echo "== 2. 100 bots, connect() released together"
 start_room 100
