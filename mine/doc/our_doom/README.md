@@ -21,8 +21,8 @@
 | [個人程式碼理解與報告準備](09_code_ownership_report.md) | 各人要懂到什麼程度、導讀驗收、問答與報告演練 |
 | [Server Client 與模擬分工邊界](10_team_boundaries.md) | 兩人Server、一人原DOOM Client、一人模擬與1＋99啟動；如何分開開發與交付 |
 | [Logging設計與驗收](11_logging.md) | 共用logger、事件欄位、程序／執行緒輸出、有界佇列、輪替、故障與壓測證據 |
-| [B Server 基礎與共用介面開發規劃](12_b_development_plan.md) | B如何先解除A／C／D的介面依賴，再完成多程序Server、IPC、Logging與可靠性 |
-| [C04百人玩家上限盤點](12_c04_player_limit_audit.md) | 從4人擴到100人時，原始碼哪些地方會越界或當掉、誰負責修正 |
+| [角色與任務規劃索引](plans/README.md) | 依現任主責查路線圖、個別任務與計畫範本；包括 B 的 Server 基礎與共用介面規劃 |
+| [C04百人玩家上限盤點](plans/C/12_c04_player_limit_audit.md) | 從4人擴到100人時，原始碼哪些地方會越界或當掉、誰負責修正 |
 
 先讀 [現有 DOOM 入門](../old_doom/README.md)，再讀範圍、架構與自己負責的模組。四位成員都應讀協定與協作規則。
 
@@ -45,7 +45,7 @@
 
 Logging主責確認留給B；B04真房間接線移交C，以分擔B的工作。C在d_room.*接收IPC事件、處理遊戲資料轉換並產生回覆／快照模板；B維護i_ipc.*傳輸與格式、Worker路由及session／self填值。任務ID保留，完整邊界見分工文件。
 
-分支規則已確認：main保存穩定版，main-dev用於整合，a／b／c／d為四人固定分支，初次皆從main-dev建立；成果經PR依序合併至main-dev與main。Agent先列具體Git操作並取得人工確認；合併另須相關檢查、非作者review與主責導讀。本批文件與新規則經授權先提交main作初始化起點；其餘分支仍待確認建立，詳見協作流程。
+`main` 保存穩定版，`main-dev` 用於整合，`a`／`b`／`c`／`d` 為四人固定分支。主責依[協作流程](07_ai_collaboration.md)核准個別計畫並公告共同範圍。Agent 在核准範圍內驗證及建立本機 commit；成果由人員開 PR，經相關檢查、非作者 review 及適用的主責導讀後整合。
 
 既有 `linuxdoom-1.10`、`ipx`、`sersrc`、`sndserv` 與 WAD 保留原位置。直接修改 `d_main.c`、`d_net.c`、`i_net.c`、`g_game.c`、`p_*` 與 `r_*` 等原檔案；新增的 Server／IPC／協定／loadgen 模組也位於 `linuxdoom-1.10`，不另建引擎或遊戲服務實作目錄。具體檔案責任見架構與分工文件。
 
