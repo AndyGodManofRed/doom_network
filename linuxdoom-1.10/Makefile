@@ -11,6 +11,11 @@ LDFLAGS=-L/usr/X11R6/lib
 LIBS=-lXext -lX11 -lnsl -lm
 PTHREAD_FLAGS ?= -pthread
 
+# Legacy DOOM needs GNU89 unless the caller selects a C standard.
+ifeq ($(filter -std=%,$(CC) $(CFLAGS)),)
+DEFAULT_CSTD = -std=gnu89
+endif
+
 # subdirectory for objects
 O=linux
 
@@ -89,7 +94,7 @@ $(O)/linuxxdoom:	$(OBJS) $(O)/i_main.o
 	-o $(O)/linuxxdoom $(LIBS)
 
 $(O)/%.o:	%.c
-	$(CC) $(CFLAGS) $(PTHREAD_FLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(DEFAULT_CSTD) $(PTHREAD_FLAGS) -c $< -o $@
 
 #############################################################
 #
