@@ -1,6 +1,8 @@
 #ifndef DNET_N_TYPES_H
 #define DNET_N_TYPES_H
 
+/* When using legacy DOOM headers, include doomtype.h before n_types.h or
+ * n_proto.h. The false/true macros from <stdbool.h> collide with its enum. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
