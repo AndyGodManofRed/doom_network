@@ -94,12 +94,15 @@ OBJS=				\
 		$(O)/info.o				\
 		$(O)/sounds.o
 
+CLIENT_OBJS = $(OBJS) $(O)/i_main.o
+CLIENT_DEPS = $(CLIENT_OBJS:.o=.d)
+
 all:	 $(O)/linuxxdoom
 
 .PHONY: all clean test-proto
 
 clean:
-	rm -f $(OBJS) $(O)/i_main.o $(O)/linuxxdoom $(PROTO_TESTS) $(PROTO_CODEC_OBJS)
+	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(PROTO_CODEC_OBJS)
 
 test-proto: $(PROTO_TESTS)
 	@set -e; for header in n_types.h n_proto.h; do \
@@ -130,12 +133,15 @@ $(O)/tests/a02_proto_client_smoke: doomtype.h
 $(O) $(O)/tests:
 	mkdir -p $@
 
-$(O)/linuxxdoom:	$(OBJS) $(O)/i_main.o
-	$(CC) $(CFLAGS) $(PTHREAD_FLAGS) $(LDFLAGS) $(OBJS) $(O)/i_main.o \
+$(O)/linuxxdoom:	$(CLIENT_OBJS)
+	$(CC) $(CFLAGS) $(PTHREAD_FLAGS) $(LDFLAGS) $(CLIENT_OBJS) \
 	-o $(O)/linuxxdoom $(LIBS)
 
-$(O)/%.o:	%.c | $(O)
-	$(CC) $(CFLAGS) $(DEFAULT_CSTD) $(PTHREAD_FLAGS) -c $< -o $@
+# Rebuild existing objects once when this rule first adds dependency files.
+$(O)/%.o:	%.c Makefile | $(O)
+	$(CC) $(CFLAGS) $(DEFAULT_CSTD) $(PTHREAD_FLAGS) -MMD -MP -c $< -o $@
+
+-include $(CLIENT_DEPS)
 
 #############################################################
 #
