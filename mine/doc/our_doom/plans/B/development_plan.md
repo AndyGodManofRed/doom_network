@@ -364,7 +364,7 @@ static archive不會自動攜帶外部library；使用者必須以objects在前�
 <consumer objects> linux/lib/libdnet.a -lcrypto -pthread
 ```
 
-`-pthread`同時出現在需要logger的編譯與連結旗標。圖形Client另加入X11等專用library。headless Server的連結依賴須核對無X11。以`nm`檢查archive不含`room_*`、DOOM引擎或main符號。Server／loadgen／圖形Client風格的最小consumer各自連結與呼叫time、hash、sendq及codec，完整版本再跑logger基本路徑。
+`-pthread`同時出現在需要logger的編譯與連結旗標。D02a 的圖形 Client 網路執行緒也需要 `-pthread`，由 B 在 A07 的圖形 Client 編譯與連結設定中加入。圖形Client另加入X11等專用library。headless Server的連結依賴須核對無X11。以`nm`檢查archive不含`room_*`、DOOM引擎或main符號。Server／loadgen／圖形Client風格的最小consumer各自連結與呼叫time、hash、sendq及codec，完整版本再跑logger基本路徑。
 
 #### A07 Makefile 結構
 
