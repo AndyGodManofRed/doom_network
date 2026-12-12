@@ -19,6 +19,12 @@ endif
 # subdirectory for objects
 O=linux
 
+PROTO_TEST = $(O)/tests/a01_proto_contract_test
+PROTO_TEST_SOURCES = tests/a01_proto_contract_test.c tests/a01_proto_vectors.c
+PROTO_TEST_HEADERS = n_types.h n_proto.h tests/a01_proto_vectors.h
+PROTO_TEST_CFLAGS = -std=gnu11 -Wall -Wextra -Wpedantic -Werror
+CHECK_PROTO_HEADER = $(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) -I. -x c -fsyntax-only -
+
 # not too sophisticated dependency
 OBJS=				\
 		$(O)/doomdef.o		\
@@ -85,15 +91,33 @@ OBJS=				\
 
 all:	 $(O)/linuxxdoom
 
+.PHONY: all clean test-proto
+
 clean:
-	rm -f *.o *~ *.flc
-	rm -f linux/*
+	rm -f $(OBJS) $(O)/i_main.o $(O)/linuxxdoom $(PROTO_TEST)
+
+test-proto: $(PROTO_TEST)
+	@set -e; for header in n_types.h n_proto.h; do \
+		printf '#include "%s"\n' "$$header" | $(CHECK_PROTO_HEADER); \
+		printf '#include <arpa/inet.h>\n#include "%s"\n' "$$header" | $(CHECK_PROTO_HEADER); \
+		printf '#include "%s"\n#include <arpa/inet.h>\n' "$$header" | $(CHECK_PROTO_HEADER); \
+	done
+	@printf '%s\n' '#include "doomtype.h"' '#include <arpa/inet.h>' '#include "n_proto.h"' \
+		| $(CHECK_PROTO_HEADER) -DLINUX
+	@echo 'A01 public headers: 7 include checks passed'
+	"$(abspath $(PROTO_TEST))"
+
+$(PROTO_TEST): $(PROTO_TEST_SOURCES) $(PROTO_TEST_HEADERS) Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(PROTO_TEST_SOURCES) -o $@
+
+$(O) $(O)/tests:
+	mkdir -p $@
 
 $(O)/linuxxdoom:	$(OBJS) $(O)/i_main.o
 	$(CC) $(CFLAGS) $(PTHREAD_FLAGS) $(LDFLAGS) $(OBJS) $(O)/i_main.o \
 	-o $(O)/linuxxdoom $(LIBS)
 
-$(O)/%.o:	%.c
+$(O)/%.o:	%.c | $(O)
 	$(CC) $(CFLAGS) $(DEFAULT_CSTD) $(PTHREAD_FLAGS) -c $< -o $@
 
 #############################################################
