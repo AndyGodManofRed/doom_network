@@ -2,6 +2,7 @@
 
 - 主責：B｜來源基準：`d32e8d5`｜規劃內容來源：`6b56141`
 - 2026-12-11 由 B 確認移入角色規劃目錄。既有技術決策沿用[決策紀錄](../../08_decisions_tasks.md)，路線圖的整體核准與各任務的實作核准另行確認。
+- 凍結前最小路線圖 v1 已由主責於 2026-12-11 確認。依序交付 [A01](tasks/A01.md)、A07 早期測試入口與 A02，A07 早期入口和 A02 個別核准。其他階段與完整路線圖另行審查。
 
 本規劃供角色 B 安排 Server 基礎、公開協定、共用函式庫、Logging、IPC 傳輸與建置整合。現階段的主要結論是先凍結可由 A、C、D 消費的介面，再完成多程序 Server；不要讓其他成員等待完整 Server 才開始開發。
 
@@ -363,7 +364,7 @@ static archive不會自動攜帶外部library；使用者必須以objects在前�
 <consumer objects> linux/lib/libdnet.a -lcrypto -pthread
 ```
 
-`-pthread`同時出現在需要logger的編譯與連結旗標。圖形Client另加入X11等專用library。headless Server的連結依賴須核對無X11。以`nm`檢查archive不含`room_*`、DOOM引擎或main符號。Server／loadgen／圖形Client風格的最小consumer各自連結與呼叫time、hash、sendq及codec，完整版本再跑logger基本路徑。
+`-pthread`同時出現在需要logger的編譯與連結旗標。D02a 的圖形 Client 網路執行緒也需要 `-pthread`，由 B 在 A07 的圖形 Client 編譯與連結設定中加入。圖形Client另加入X11等專用library。headless Server的連結依賴須核對無X11。以`nm`檢查archive不含`room_*`、DOOM引擎或main符號。Server／loadgen／圖形Client風格的最小consumer各自連結與呼叫time、hash、sendq及codec，完整版本再跑logger基本路徑。
 
 #### A07 Makefile 結構
 

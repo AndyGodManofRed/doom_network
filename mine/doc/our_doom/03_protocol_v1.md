@@ -116,7 +116,7 @@ Body 長度必須恰等於 `16 + player_count * 40`；player_count 不超過 100
 | 0 站立 | 0 | `S_PLAY` |
 | 1 移動 | 0–3 | `S_PLAY_RUN1`至`S_PLAY_RUN4` |
 | 2 開火 | 0–1 | `S_PLAY_ATK1`、`S_PLAY_ATK2` |
-| 3 死亡 | 0–6 | `S_PLAY_DIE1`至`S_PLAY_DIE7` |
+| 3 死亡 | 0–6 | `S_PLAY_DIE1` 至 `S_PLAY_DIE7`。`S_PLAY_XDIE1` 至 `S_PLAY_XDIE9` 一律輸出 `pose_frame=6`，Client 顯示 `S_PLAY_DIE7`。 |
 
 C將引擎狀態轉成表內序號，B檢查組合，D用本地對照表呈現。引擎狀態名稱只供對照，wire欄位維持`u16`。黃金測資覆蓋各列上界及越界拒絕。
 
