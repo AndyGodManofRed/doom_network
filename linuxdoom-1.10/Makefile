@@ -20,7 +20,8 @@ endif
 O=linux
 
 PROTO_TEST = $(O)/tests/a01_proto_contract_test
-PROTO_TEST_SOURCES = tests/a01_proto_contract_test.c tests/a01_proto_vectors.c
+PROTO_FRAME_TEST = $(O)/tests/a02_proto_frame_test
+PROTO_TEST_VECTORS = tests/a01_proto_vectors.c
 PROTO_TEST_HEADERS = n_types.h n_proto.h tests/a01_proto_vectors.h
 PROTO_TEST_CFLAGS = -std=gnu11 -Wall -Wextra -Wpedantic -Werror
 CHECK_PROTO_HEADER = $(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) -I. -x c -fsyntax-only -
@@ -94,9 +95,9 @@ all:	 $(O)/linuxxdoom
 .PHONY: all clean test-proto
 
 clean:
-	rm -f $(OBJS) $(O)/i_main.o $(O)/linuxxdoom $(PROTO_TEST)
+	rm -f $(OBJS) $(O)/i_main.o $(O)/linuxxdoom $(PROTO_TEST) $(PROTO_FRAME_TEST)
 
-test-proto: $(PROTO_TEST)
+test-proto: $(PROTO_TEST) $(PROTO_FRAME_TEST)
 	@set -e; for header in n_types.h n_proto.h; do \
 		printf '#include "%s"\n' "$$header" | $(CHECK_PROTO_HEADER); \
 		printf '#include <arpa/inet.h>\n#include "%s"\n' "$$header" | $(CHECK_PROTO_HEADER); \
@@ -106,9 +107,14 @@ test-proto: $(PROTO_TEST)
 		| $(CHECK_PROTO_HEADER) -DLINUX
 	@echo 'A01 public headers: 7 include checks passed'
 	"$(abspath $(PROTO_TEST))"
+	"$(abspath $(PROTO_FRAME_TEST))"
 
-$(PROTO_TEST): $(PROTO_TEST_SOURCES) $(PROTO_TEST_HEADERS) Makefile | $(O)/tests
-	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(PROTO_TEST_SOURCES) -o $@
+$(PROTO_TEST): tests/a01_proto_contract_test.c $(PROTO_TEST_VECTORS) $(PROTO_TEST_HEADERS) Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+$(PROTO_FRAME_TEST): tests/a02_proto_frame_test.c $(PROTO_TEST_VECTORS) n_proto.c n_crc.c \
+                    $(PROTO_TEST_HEADERS) n_crc_internal.h Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $(filter %.c,$^) -o $@
 
 $(O) $(O)/tests:
 	mkdir -p $@
