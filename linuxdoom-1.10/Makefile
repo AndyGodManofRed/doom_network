@@ -162,9 +162,9 @@ $(O)/tests/a03_sendq_test: tests/a03_sendq_test.c $(DNET_LIB) n_socket.h n_proto
 $(O) $(O)/tests $(O)/common $(O)/lib:
 	mkdir -p $@
 
-$(O)/linuxxdoom:	$(CLIENT_OBJS)
-	$(CC) $(CFLAGS) $(PTHREAD_FLAGS) $(LDFLAGS) $(CLIENT_OBJS) \
-	-o $(O)/linuxxdoom $(LIBS)
+$(O)/linuxxdoom:	$(CLIENT_OBJS) $(DNET_LIB)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(CLIENT_OBJS) \
+	-o $(O)/linuxxdoom $(DNET_LIB) $(DNET_LIBS) $(LIBS)
 
 # Rebuild existing objects once when this rule first adds dependency files.
 $(O)/%.o:	%.c Makefile | $(O)
