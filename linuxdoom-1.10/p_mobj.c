@@ -503,7 +503,9 @@ P_SpawnMobj
     if (gameskill != sk_nightmare)
 	mobj->reactiontime = info->reactiontime;
     
-    mobj->lastlook = P_Random () % MAXPLAYERS;
+    // C04: P_LookForPlayers only cycles players 0-3 ("& 3"), so keep
+    // the original 0-3 start value; old demos then replay the same.
+    mobj->lastlook = P_Random () % 4;
     // do not set the state with P_SetMobjState,
     // because action routines can not be called yet
     st = &states[info->spawnstate];

@@ -1523,6 +1523,10 @@ G_InitNew
 // 
 #define DEMOMARKER		0x80
 
+// C04: the classic demo header has exactly 4 player flags (players
+// 0-3). MAXPLAYERS is 100 now, but demo files keep the original layout.
+#define DEMOPLAYERS		4
+
 
 void G_ReadDemoTiccmd (ticcmd_t* cmd) 
 { 
@@ -1586,6 +1590,17 @@ void G_BeginRecording (void)
 { 
     int             i; 
 		
+    // C04: the header cannot describe players 4 and up; refuse rather
+    // than record a demo that plays back wrong. Clear demorecording
+    // first: I_Error would otherwise save this unstarted demo.
+    for (i=DEMOPLAYERS ; i<MAXPLAYERS ; i++)
+	if (playeringame[i])
+	{
+	    demorecording = false;
+	    I_Error ("G_BeginRecording: demos support players 0-%i only,"
+		     " player %i is in the game", DEMOPLAYERS-1, i);
+	}
+
     demo_p = demobuffer;
 	
     *demo_p++ = VERSION;
@@ -1598,7 +1613,7 @@ void G_BeginRecording (void)
     *demo_p++ = nomonsters;
     *demo_p++ = consoleplayer;
 	 
-    for (i=0 ; i<MAXPLAYERS ; i++) 
+    for (i=0 ; i<DEMOPLAYERS ; i++)
 	*demo_p++ = playeringame[i]; 		 
 } 
  
@@ -1638,8 +1653,10 @@ void G_DoPlayDemo (void)
     nomonsters = *demo_p++;
     consoleplayer = *demo_p++;
 	
-    for (i=0 ; i<MAXPLAYERS ; i++) 
+    for (i=0 ; i<DEMOPLAYERS ; i++)
 	playeringame[i] = *demo_p++; 
+    for ( ; i<MAXPLAYERS ; i++)
+	playeringame[i] = false;
     if (playeringame[1]) 
     { 
 	netgame = true; 

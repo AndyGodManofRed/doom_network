@@ -42,7 +42,7 @@
 ## 四、不屬於 C04 範圍
 
 - 舊 P2P 網路：`d_net.h:45` 的 `MAXNETNODES 8`、`doomdata_t` 中 1 byte 的玩家欄位，以及 `d_net.c`／`i_net.c` 的 lockstep 流程。新模式繞過這些程式（Server 見 C01 的 `D_HeadlessLoop`，Client 由 D02 處理）。
-- 存檔與 demo 格式：依 ADR11，新模式不保留相容。
+- 存檔與 demo 格式：依 ADR11，新模式不保留相容。補註（2026-12-13）：B 在 PR #12 指出 `MAXPLAYERS=100` 也改到舊單機路徑的 demo 格式。C04 修復第 1 輪讓 demo 檔頭維持 4 個玩家旗標，並把上一節 `lastlook` 的初始值改回 0–3；存檔格式仍未處理，見 [C04 任務檔](tasks/C04.md)。
 
 ## 建議的上限策略（待 C、B、D 共同決定）
 
