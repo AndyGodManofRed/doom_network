@@ -682,26 +682,50 @@ static void out2(FILE *f, const char *fmt, ...)
     }
 }
 
-int main(int argc, char **argv)
+/* ------------------------------------------------------------- main steps
+ * main() runs these in order:
+ *   setup -> start_threads -> wait_join -> wait_start -> run_progress
+ *   -> add_totals -> make_report -> write_results -> free_sessions
+ */
+
+typedef struct {                    /* what main learns while the run goes */
+    char started_utc[32];
+    unsigned joined, started, by_join[J_COUNT];
+    uint64_t release_ns;            /* barrier release; joins.csv is relative to it */
+    double spread_ms;               /* first to last HELLO send */
+    uint64_t stop_ns;               /* when SIGINT/SIGTERM arrived, 0 if never */
+    int interrupted;
+} run_t;
+
+typedef struct {                    /* per-session counters added up */
+    unsigned lost, silent;
+    uint64_t late, bad, dead_acks, snaps_win, late_gaps, tick_back, max_gap;
+    uint64_t shots, hits, kills, deaths, respawns, errs[LGP_E_COUNT];
+} totals_t;
+
+typedef struct {                    /* numbers for summary.txt / summary.csv */
+    lgs_window_t w;
+    lgs_summary_t input, ping;
+    double snap_hz;                 /* snapshots per second per player */
+} report_t;
+
+/* Resolve the server, make the output dir, allocate one session per player. */
+static int setup(run_t *r)
 {
-    if (parse_args(argc, argv) < 0) {
-        usage();
-        return 2;
-    }
+    static char outbuf[256];
     struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *ai;
     int rc = getaddrinfo(g_opt.host, g_opt.port, &hints, &ai);
     if (rc != 0) {
         fprintf(stderr, "loadgen: %s:%s: %s\n", g_opt.host, g_opt.port, gai_strerror(rc));
-        return 2;
+        return -1;
     }
     memcpy(&g_addr, ai->ai_addr, sizeof g_addr);
     freeaddrinfo(ai);
 
-    char started[32], outbuf[256], path[4096];
     time_t wall = time(NULL);
     struct tm tmv;
     gmtime_r(&wall, &tmv);
-    strftime(started, sizeof started, "%Y-%m-%dT%H:%M:%SZ", &tmv);
+    strftime(r->started_utc, sizeof r->started_utc, "%Y-%m-%dT%H:%M:%SZ", &tmv);
     if (!g_opt.out) {
         char stamp[32];
         strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
@@ -710,7 +734,7 @@ int main(int argc, char **argv)
     }
     if (mkdir_p(g_opt.out) < 0) {
         fprintf(stderr, "loadgen: cannot create %s: %s\n", g_opt.out, strerror(errno));
-        return 2;
+        return -1;
     }
 
     unsigned n = g_opt.clients;
@@ -719,10 +743,8 @@ int main(int argc, char **argv)
     g_sess = calloc(n, sizeof *g_sess);
     g_stats = calloc(n, sizeof *g_stats);
     g_ping = calloc(n, sizeof *g_ping);
-    if (!g_sess || !g_stats || !g_ping) {
-        fprintf(stderr, "loadgen: out of memory\n");
-        return 2;
-    }
+    if (!g_sess || !g_stats || !g_ping)
+        goto oom;
     for (unsigned i = 0; i < n; i++) {
         sess_t *s = &g_sess[i];
         s->id = i;
@@ -732,10 +754,8 @@ int main(int argc, char **argv)
         s->ping = &g_ping[i];
         s->rx = lgp_conn_new();
         lgb_init(&s->bot, g_opt.seed * 1000003u + i);
-        if (!s->rx || lgs_thread_init(s->st, cap) < 0 || lgs_thread_init(s->ping, pcap) < 0) {
-            fprintf(stderr, "loadgen: out of memory\n");
-            return 2;
-        }
+        if (!s->rx || lgs_thread_init(s->st, cap) < 0 || lgs_thread_init(s->ping, pcap) < 0)
+            goto oom;
     }
 
     printf("loadgen: %u players -> %s:%s, sync=%s, warmup %.1f s, measure %.1f s, "
@@ -743,14 +763,24 @@ int main(int argc, char **argv)
            n, g_opt.host, g_opt.port, mode_names[g_opt.mode], g_opt.warmup_s,
            g_opt.duration_s, g_opt.hz, g_opt.seed, LG_TRANSPORT, g_opt.out);
     fflush(stdout);
+    return 0;
+oom:
+    fprintf(stderr, "loadgen: out of memory\n");
+    return -1;
+}
 
-    /* threads start with SIGINT/SIGTERM blocked: only main handles them */
+/* One thread per session. Threads start with SIGINT/SIGTERM blocked, so
+ * only main gets them; main then installs the stop handler. */
+static void start_threads(void)
+{
+    unsigned n = g_opt.clients;
     sigset_t block, old;
     sigemptyset(&block);
     sigaddset(&block, SIGINT);
     sigaddset(&block, SIGTERM);
     pthread_sigmask(SIG_BLOCK, &block, &old);
-    pthread_barrier_init(&g_b_go, NULL, n + 1);
+
+    pthread_barrier_init(&g_b_go, NULL, n + 1);         /* n threads + main */
     pthread_barrier_init(&g_b_joined, NULL, n + 1);
     pthread_barrier_init(&g_b_started, NULL, n + 1);
     pthread_barrier_init(&g_b_t0, NULL, n + 1);
@@ -758,72 +788,93 @@ int main(int argc, char **argv)
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, LG_STACK);
     for (unsigned i = 0; i < n; i++) {
-        rc = pthread_create(&g_sess[i].th, &attr, sess_main, &g_sess[i]);
+        int rc = pthread_create(&g_sess[i].th, &attr, sess_main, &g_sess[i]);
         if (rc != 0) {      /* barriers count n threads: cannot go on */
             fprintf(stderr, "loadgen: pthread_create %u: %s\n", i, strerror(rc));
             _exit(2);
         }
     }
     pthread_attr_destroy(&attr);
+
     struct sigaction sa = { .sa_handler = on_stop_signal };
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
     pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
 
-    /* --- join --- */
+/* Release HELLO together, then count how the joins went. */
+static void wait_join(run_t *r)
+{
+    unsigned n = g_opt.clients;
     pthread_barrier_wait(&g_b_go);
     pthread_barrier_wait(&g_b_joined);
-    unsigned joined = 0, by_join[J_COUNT] = { 0 };
-    uint64_t release = UINT64_MAX, first = UINT64_MAX, last = 0;
+
+    uint64_t first = UINT64_MAX, last = 0;
+    r->release_ns = UINT64_MAX;
     for (unsigned i = 0; i < n; i++) {
         sess_t *s = &g_sess[i];
-        by_join[s->join]++;
-        joined += s->join == J_OK;
-        if (s->t_go_ns < release) release = s->t_go_ns;
+        r->by_join[s->join]++;
+        r->joined += s->join == J_OK;
+        if (s->t_go_ns < r->release_ns) r->release_ns = s->t_go_ns;
         if (s->t_send_ns && s->t_send_ns < first) first = s->t_send_ns;
         if (s->t_send_ns > last) last = s->t_send_ns;
     }
-    double spread_ms = last ? (last - first) / 1e6 : 0;
-    printf("join: %u/%u ok; HELLO send spread %.3f ms\n", joined, n, spread_ms);
+    r->spread_ms = last ? (last - first) / 1e6 : 0;
+
+    printf("join: %u/%u ok; HELLO send spread %.3f ms\n", r->joined, n, r->spread_ms);
     for (int k = 2; k < J_COUNT; k++)
-        if (by_join[k])
-            printf("join: %u %s\n", by_join[k], join_names[k]);
-    printf("LG_EVENT joined ok=%u total=%u\n", joined, n);
+        if (r->by_join[k])
+            printf("join: %u %s\n", r->by_join[k], join_names[k]);
+    printf("LG_EVENT joined ok=%u total=%u\n", r->joined, n);
+    fflush(stdout);
+}
+
+/* Wait for MATCH_START, then fix the common t0 and the measure window. */
+static void wait_start(run_t *r)
+{
+    pthread_barrier_wait(&g_b_started);
+    for (unsigned i = 0; i < g_opt.clients; i++)
+        r->started += (unsigned)g_sess[i].started;
+    printf("LG_EVENT started ok=%u total=%u\n", r->started, r->joined);
     fflush(stdout);
 
-    /* --- match start --- */
-    pthread_barrier_wait(&g_b_started);
-    unsigned started_n = 0;
-    for (unsigned i = 0; i < n; i++)
-        started_n += (unsigned)g_sess[i].started;
-    printf("LG_EVENT started ok=%u total=%u\n", started_n, joined);
-    fflush(stdout);
     g_t0 = now_ns() + 50 * MS;
     g_win_lo = g_t0 + (uint64_t)(g_opt.warmup_s * 1e9);
     g_win_hi = g_t0 + (uint64_t)((g_opt.warmup_s + g_opt.duration_s) * 1e9);
     pthread_barrier_wait(&g_b_t0);
+}
 
-    /* --- run: one progress line per second --- */
-    uint64_t prev_sent = 0, prev_ok = 0, prev_snaps = 0, stop_ns = 0;
+/* Sleep until the next second, or earlier on stop / all threads done. */
+static void sleep_until(uint64_t when)
+{
+    while (now_ns() < when && !atomic_load(&g_stop) && atomic_load(&g_done) < g_opt.clients) {
+        uint64_t left = when - now_ns();
+        struct timespec nap = { 0, (long)(left < 50 * MS ? left : 50 * MS) };
+        nanosleep(&nap, NULL);
+    }
+}
+
+/* Print one progress line per second until every thread is done. */
+static void run_progress(run_t *r)
+{
+    unsigned n = g_opt.clients;
+    uint64_t prev_sent = 0, prev_ok = 0, prev_snaps = 0;
     uint64_t tick = now_ns();
     unsigned sec = 0;
     while (atomic_load(&g_done) < n) {
-        if (stop_ns) {                      /* stopping: threads exit soon */
+        if (r->stop_ns) {                   /* stopping: threads exit soon */
             struct timespec nap = { 0, 20 * MS };
             nanosleep(&nap, NULL);
             continue;
         }
         tick += SEC;
-        while (now_ns() < tick && !atomic_load(&g_stop) && atomic_load(&g_done) < n) {
-            uint64_t left = tick - now_ns();
-            struct timespec nap = { 0, (long)(left < 50 * MS ? left : 50 * MS) };
-            nanosleep(&nap, NULL);
-        }
-        if (atomic_load(&g_stop) && !stop_ns) {
-            stop_ns = now_ns();
+        sleep_until(tick);
+        if (atomic_load(&g_stop) && !r->stop_ns) {
+            r->stop_ns = now_ns();
             printf("loadgen: stop requested\n");
         }
+
         uint64_t sent = 0, ok = 0, tmo = 0, err = 0, snaps = 0;
         for (unsigned i = 0; i < n; i++) {
             sent += LGS_GET(&g_stats[i], sent);
@@ -832,10 +883,9 @@ int main(int argc, char **argv)
             err += LGS_GET(&g_stats[i], errors);
             snaps += atomic_load_explicit(&g_sess[i].snaps, memory_order_relaxed);
         }
-        sec++;
         uint64_t t = now_ns();
         printf("[%4us] %-7s active %3u  input/s %5llu  ack/s %5llu  snap/s %5llu  "
-               "timeout %llu  error %llu\n", sec,
+               "timeout %llu  error %llu\n", ++sec,
                t < g_win_lo ? "warmup" : t < g_win_hi ? "measure" : "drain",
                n - atomic_load(&g_done), (unsigned long long)(sent - prev_sent),
                (unsigned long long)(ok - prev_ok), (unsigned long long)(snaps - prev_snaps),
@@ -845,133 +895,177 @@ int main(int argc, char **argv)
         prev_ok = ok;
         prev_snaps = snaps;
     }
+
     for (unsigned i = 0; i < n; i++)
         pthread_join(g_sess[i].th, NULL);
-    int interrupted = atomic_load(&g_stop) != 0;
-    if (interrupted && !stop_ns)
-        stop_ns = now_ns();
+    r->interrupted = atomic_load(&g_stop) != 0;
+    if (r->interrupted && !r->stop_ns)
+        r->stop_ns = now_ns();
+}
 
-    /* --- results --- */
-    uint64_t end = interrupted && stop_ns < g_win_hi ? stop_ns : g_win_hi;
-    lgs_window_t w = {
+static void add_totals(totals_t *t)
+{
+    memset(t, 0, sizeof *t);
+    for (unsigned i = 0; i < g_opt.clients; i++) {
+        sess_t *s = &g_sess[i];
+        t->lost += (unsigned)s->lost;
+        t->silent += (unsigned)s->silence_lost;
+        t->late += s->late_replies;
+        t->bad += s->bad_replies;
+        t->dead_acks += s->acks_dead;
+        t->snaps_win += s->snaps_window;
+        t->late_gaps += s->late_gaps;
+        t->tick_back += s->tick_back;
+        if (s->max_gap_ns > t->max_gap) t->max_gap = s->max_gap_ns;
+        t->shots += s->shots;
+        t->hits += s->hits;
+        t->kills += s->kills;
+        t->deaths += s->deaths;
+        t->respawns += s->respawns;
+        for (int k = 0; k < LGP_E_COUNT; k++)
+            t->errs[k] += s->err_by_code[k];
+    }
+}
+
+/* The measure window is [warmup, warmup + duration), cut short on SIGINT. */
+static void make_report(const run_t *r, const totals_t *t, report_t *rep)
+{
+    uint64_t end = r->interrupted && r->stop_ns < g_win_hi ? r->stop_ns : g_win_hi;
+    rep->w = (lgs_window_t){
         .window_start_ms = (uint32_t)(g_opt.warmup_s * 1000),
         .window_end_ms = end > g_t0 ? (uint32_t)((end - g_t0) / MS) : 0,
-        .clients = started_n, .target_hz = g_opt.hz, .timeout_ms = g_opt.timeout_ms };
-    if (w.window_end_ms < w.window_start_ms)
-        w.window_end_ms = w.window_start_ms;
-    lgs_window_t pw = w;
-    pw.target_hz = 0.5;
+        .clients = r->started, .target_hz = g_opt.hz, .timeout_ms = g_opt.timeout_ms };
+    if (rep->w.window_end_ms < rep->w.window_start_ms)
+        rep->w.window_end_ms = rep->w.window_start_ms;
+    lgs_window_t pw = rep->w;
+    pw.target_hz = 0.5;                 /* one PING every 2 s */
 
-    unsigned lost = 0, silent = 0;
-    uint64_t late = 0, bad = 0, dead_acks = 0, snaps_win = 0, late_gaps = 0, tick_back = 0;
-    uint64_t max_gap = 0, shots = 0, hits = 0, kills = 0, deaths = 0, respawns = 0;
-    uint64_t errs[LGP_E_COUNT] = { 0 };
-    for (unsigned i = 0; i < n; i++) {
-        sess_t *s = &g_sess[i];
-        lost += (unsigned)s->lost;
-        silent += (unsigned)s->silence_lost;
-        late += s->late_replies;
-        bad += s->bad_replies;
-        dead_acks += s->acks_dead;
-        snaps_win += s->snaps_window;
-        late_gaps += s->late_gaps;
-        tick_back += s->tick_back;
-        if (s->max_gap_ns > max_gap) max_gap = s->max_gap_ns;
-        shots += s->shots; hits += s->hits; kills += s->kills;
-        deaths += s->deaths; respawns += s->respawns;
-        for (int k = 0; k < LGP_E_COUNT; k++)
-            errs[k] += s->err_by_code[k];
+    lgs_summarize(g_stats, g_opt.clients, &rep->w, &rep->input);
+    lgs_summarize(g_ping, g_opt.clients, &pw, &rep->ping);
+    double win_s = (rep->w.window_end_ms - rep->w.window_start_ms) / 1000.0;
+    rep->snap_hz = win_s > 0 && r->started ? t->snaps_win / win_s / r->started : 0;
+}
+
+/* ---------------------------------------------------------- result files */
+
+static FILE *open_out(const char *name)
+{
+    char path[4096];
+    snprintf(path, sizeof path, "%s/%s", g_opt.out, name);
+    return fopen(path, "w");
+}
+
+static int write_env_file(const run_t *r, int argc, char **argv)
+{
+    FILE *f = open_out("env.txt");
+    if (!f)
+        return -1;
+    write_env(f, argc, argv, r->started_utc);
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+static int write_joins_csv(const run_t *r)
+{
+    FILE *f = open_out("joins.csv");
+    if (!f)
+        return -1;
+    fprintf(f, "client,result,player_id,started,send_us,reply_us,join_rtt_us\n");
+    for (unsigned i = 0; i < g_opt.clients; i++) {
+        sess_t *s = &g_sess[i];         /* times relative to barrier release */
+        fprintf(f, "%u,%s,%d,%d,%.1f,%.1f,%.1f\n", i, join_names[s->join],
+                s->join == J_OK ? s->player_id : -1, s->started,
+                s->t_send_ns ? ((double)s->t_send_ns - r->release_ns) / 1e3 : 0.0,
+                s->t_reply_ns ? ((double)s->t_reply_ns - r->release_ns) / 1e3 : 0.0,
+                s->t_reply_ns ? (s->t_reply_ns - s->t_send_ns) / 1e3 : 0.0);
     }
-    double win_s = (w.window_end_ms - w.window_start_ms) / 1000.0;
-    double snap_hz = win_s > 0 && started_n ? snaps_win / win_s / started_n : 0;
+    return fclose(f) == 0 ? 0 : -1;
+}
 
-    lgs_summary_t sum, psum;
-    int io_fail = 0;
-    lgs_summarize(g_stats, n, &w, &sum);
-    lgs_summarize(g_ping, n, &pw, &psum);
-    io_fail |= lgs_write_csv(g_stats, n, &w, g_opt.out) < 0;
-
-    FILE *f;
-    snprintf(path, sizeof path, "%s/env.txt", g_opt.out);
-    if ((f = fopen(path, "w")) != NULL) {
-        write_env(f, argc, argv, started);
-        io_fail |= fclose(f) != 0;
-    } else io_fail = 1;
-
-    snprintf(path, sizeof path, "%s/joins.csv", g_opt.out);
-    if ((f = fopen(path, "w")) != NULL) {
-        fprintf(f, "client,result,player_id,started,send_us,reply_us,join_rtt_us\n");
-        for (unsigned i = 0; i < n; i++) {
-            sess_t *s = &g_sess[i];     /* times relative to barrier release */
-            fprintf(f, "%u,%s,%d,%d,%.1f,%.1f,%.1f\n", i, join_names[s->join],
-                    s->join == J_OK ? s->player_id : -1, s->started,
-                    s->t_send_ns ? ((double)s->t_send_ns - release) / 1e3 : 0.0,
-                    s->t_reply_ns ? ((double)s->t_reply_ns - release) / 1e3 : 0.0,
-                    s->t_reply_ns ? (s->t_reply_ns - s->t_send_ns) / 1e3 : 0.0);
-        }
-        io_fail |= fclose(f) != 0;
-    } else io_fail = 1;
-
-    snprintf(path, sizeof path, "%s/summary.txt", g_opt.out);
-    f = fopen(path, "w");
-    io_fail |= f == NULL;
+/* summary.txt, also printed to stdout */
+static int write_summary_txt(const run_t *r, const totals_t *t, const report_t *rep)
+{
+    FILE *f = open_out("summary.txt");
     out2(f, "==== loadgen summary (%s)\n", LG_TRANSPORT);
-    out2(f, "joined            %u/%u (HELLO send spread %.3f ms)\n", joined, n, spread_ms);
+    out2(f, "joined            %u/%u (HELLO send spread %.3f ms)\n",
+         r->joined, g_opt.clients, r->spread_ms);
     for (int k = 2; k < J_COUNT; k++)
-        if (by_join[k])
-            out2(f, "  %-15s %u\n", join_names[k], by_join[k]);
-    out2(f, "started           %u/%u (MATCH_START received)\n", started_n, joined);
-    if (f) lgs_print_summary(f, &sum, &w);
-    lgs_print_summary(stdout, &sum, &w);
-    out2(f, "dead acks         %llu (accepted while dead)\n", (unsigned long long)dead_acks);
+        if (r->by_join[k])
+            out2(f, "  %-15s %u\n", join_names[k], r->by_join[k]);
+    out2(f, "started           %u/%u (MATCH_START received)\n", r->started, r->joined);
+    if (f) lgs_print_summary(f, &rep->input, &rep->w);
+    lgs_print_summary(stdout, &rep->input, &rep->w);
+    out2(f, "dead acks         %llu (accepted while dead)\n", (unsigned long long)t->dead_acks);
     out2(f, "ping rtt          p50 %.3f ms  p95 %.3f ms  p99 %.3f ms  max %.3f ms  "
             "n=%llu\n",
-         psum.p50_us / 1e3, psum.p95_us / 1e3, psum.p99_us / 1e3, psum.max_us / 1e3,
-         (unsigned long long)psum.ok);
+         rep->ping.p50_us / 1e3, rep->ping.p95_us / 1e3, rep->ping.p99_us / 1e3,
+         rep->ping.max_us / 1e3, (unsigned long long)rep->ping.ok);
     out2(f, "snapshots         %.2f /s per player (target 10), max gap %.1f ms, "
-            "gaps >200 ms %llu, tick went back %llu\n", snap_hz, max_gap / 1e6,
-         (unsigned long long)late_gaps, (unsigned long long)tick_back);
+            "gaps >200 ms %llu, tick went back %llu\n", rep->snap_hz, t->max_gap / 1e6,
+         (unsigned long long)t->late_gaps, (unsigned long long)t->tick_back);
     out2(f, "combat            fire inputs %llu  hits %llu  kills %llu  deaths %llu  respawns %llu\n",
-         (unsigned long long)shots, (unsigned long long)hits, (unsigned long long)kills,
-         (unsigned long long)deaths, (unsigned long long)respawns);
+         (unsigned long long)t->shots, (unsigned long long)t->hits, (unsigned long long)t->kills,
+         (unsigned long long)t->deaths, (unsigned long long)t->respawns);
     for (int k = 1; k < LGP_E_COUNT; k++)
-        if (errs[k])
+        if (t->errs[k])
             out2(f, "ERROR received    %s x%llu\n", lgp_error_name((unsigned)k),
-                 (unsigned long long)errs[k]);
-    out2(f, "lost connections  %u (%u by 6 s silence)\n", lost, silent);
+                 (unsigned long long)t->errs[k]);
+    out2(f, "lost connections  %u (%u by 6 s silence)\n", t->lost, t->silent);
     out2(f, "late replies      %llu (after timeout)\nbad replies       %llu\n",
-         (unsigned long long)late, (unsigned long long)bad);
-    out2(f, "interrupted       %s\n", interrupted ? "yes" : "no");
-    if (f) io_fail |= fclose(f) != 0;
+         (unsigned long long)t->late, (unsigned long long)t->bad);
+    out2(f, "interrupted       %s\n", r->interrupted ? "yes" : "no");
+    return f && fclose(f) == 0 ? 0 : -1;
+}
 
-    snprintf(path, sizeof path, "%s/summary.csv", g_opt.out);
-    if ((f = fopen(path, "w")) != NULL) {
-        fprintf(f, "key,value\ntransport,%s\nsync,%s\nrequested_clients,%u\n",
-                LG_TRANSPORT, mode_names[g_opt.mode], n);
-        fprintf(f, "joined,%u\nstarted,%u\nhello_spread_ms,%.3f\n", joined, started_n, spread_ms);
-        for (int k = 2; k < J_COUNT; k++)
-            fprintf(f, "join_%s,%u\n", join_names[k], by_join[k]);
-        lgs_write_summary_csv(f, &sum, &w);
-        fprintf(f, "ping_n,%llu\nping_p50_us,%u\nping_p95_us,%u\nping_max_us,%u\n",
-                (unsigned long long)psum.ok, psum.p50_us, psum.p95_us, psum.max_us);
-        fprintf(f, "snapshot_hz,%.3f\nsnapshot_max_gap_ms,%.1f\nsnapshot_late_gaps,%llu\n"
-                   "snapshot_tick_back,%llu\n", snap_hz, max_gap / 1e6,
-                (unsigned long long)late_gaps, (unsigned long long)tick_back);
-        fprintf(f, "fire_inputs,%llu\nhits,%llu\nkills,%llu\ndeaths,%llu\nrespawns,%llu\n",
-                (unsigned long long)shots, (unsigned long long)hits, (unsigned long long)kills,
-                (unsigned long long)deaths, (unsigned long long)respawns);
-        fprintf(f, "dead_acks,%llu\nlost_connections,%u\nsilence_lost,%u\n"
-                   "late_replies,%llu\nbad_replies,%llu\ninterrupted,%d\n",
-                (unsigned long long)dead_acks, lost, silent, (unsigned long long)late,
-                (unsigned long long)bad, interrupted);
-        for (int k = 1; k < LGP_E_COUNT; k++)
-            fprintf(f, "error_%s,%llu\n", lgp_error_name((unsigned)k),
-                    (unsigned long long)errs[k]);
-        io_fail |= fclose(f) != 0;
-    } else io_fail = 1;
+/* summary.csv: one key,value per line, read by the smoke tests */
+static int write_summary_csv(const run_t *r, const totals_t *t, const report_t *rep)
+{
+    FILE *f = open_out("summary.csv");
+    if (!f)
+        return -1;
+    fprintf(f, "key,value\ntransport,%s\nsync,%s\nrequested_clients,%u\n",
+            LG_TRANSPORT, mode_names[g_opt.mode], g_opt.clients);
+    fprintf(f, "joined,%u\nstarted,%u\nhello_spread_ms,%.3f\n", r->joined, r->started,
+            r->spread_ms);
+    for (int k = 2; k < J_COUNT; k++)
+        fprintf(f, "join_%s,%u\n", join_names[k], r->by_join[k]);
+    lgs_write_summary_csv(f, &rep->input, &rep->w);
+    fprintf(f, "ping_n,%llu\nping_p50_us,%u\nping_p95_us,%u\nping_max_us,%u\n",
+            (unsigned long long)rep->ping.ok, rep->ping.p50_us, rep->ping.p95_us,
+            rep->ping.max_us);
+    fprintf(f, "snapshot_hz,%.3f\nsnapshot_max_gap_ms,%.1f\nsnapshot_late_gaps,%llu\n"
+               "snapshot_tick_back,%llu\n", rep->snap_hz, t->max_gap / 1e6,
+            (unsigned long long)t->late_gaps, (unsigned long long)t->tick_back);
+    fprintf(f, "fire_inputs,%llu\nhits,%llu\nkills,%llu\ndeaths,%llu\nrespawns,%llu\n",
+            (unsigned long long)t->shots, (unsigned long long)t->hits,
+            (unsigned long long)t->kills, (unsigned long long)t->deaths,
+            (unsigned long long)t->respawns);
+    fprintf(f, "dead_acks,%llu\nlost_connections,%u\nsilence_lost,%u\n"
+               "late_replies,%llu\nbad_replies,%llu\ninterrupted,%d\n",
+            (unsigned long long)t->dead_acks, t->lost, t->silent,
+            (unsigned long long)t->late, (unsigned long long)t->bad, r->interrupted);
+    for (int k = 1; k < LGP_E_COUNT; k++)
+        fprintf(f, "error_%s,%llu\n", lgp_error_name((unsigned)k),
+                (unsigned long long)t->errs[k]);
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+/* Write every result file; returns -1 if any of them failed. */
+static int write_results(const run_t *r, const totals_t *t, const report_t *rep,
+                         int argc, char **argv)
+{
+    int fail = 0;
+    fail |= lgs_write_csv(g_stats, g_opt.clients, &rep->w, g_opt.out) < 0;
+    fail |= write_env_file(r, argc, argv) < 0;
+    fail |= write_joins_csv(r) < 0;
+    fail |= write_summary_txt(r, t, rep) < 0;
+    fail |= write_summary_csv(r, t, rep) < 0;
     printf("loadgen: results in %s\n", g_opt.out);
+    return fail ? -1 : 0;
+}
 
-    for (unsigned i = 0; i < n; i++) {
+static void free_sessions(void)
+{
+    for (unsigned i = 0; i < g_opt.clients; i++) {
         lgs_thread_free(&g_stats[i]);
         lgs_thread_free(&g_ping[i]);
         lgp_conn_free(g_sess[i].rx);
@@ -979,12 +1073,38 @@ int main(int argc, char **argv)
     free(g_stats);
     free(g_ping);
     free(g_sess);
+}
+
+/* exit: 0 all joined and started, none lost; 1 otherwise; 2 setup or file
+ * error; 130 interrupted */
+int main(int argc, char **argv)
+{
+    run_t r = { 0 };
+    totals_t t;
+    report_t rep;
+
+    if (parse_args(argc, argv) < 0) {
+        usage();
+        return 2;
+    }
+    if (setup(&r) < 0)
+        return 2;
+    start_threads();
+    wait_join(&r);
+    wait_start(&r);
+    run_progress(&r);
+
+    add_totals(&t);
+    make_report(&r, &t, &rep);
+    int io_fail = write_results(&r, &t, &rep, argc, argv) < 0;
+    free_sessions();
 
     if (io_fail) {
         fprintf(stderr, "loadgen: failed to write some result files\n");
         return 2;
     }
-    if (interrupted)
+    if (r.interrupted)
         return 130;
-    return joined == n && started_n == n && lost == 0 ? 0 : 1;
+    unsigned n = g_opt.clients;
+    return r.joined == n && r.started == n && t.lost == 0 ? 0 : 1;
 }
