@@ -517,6 +517,7 @@ B03第一個可review批次是可獨立編譯的`i_ipc.h`、固定IPC bytes及fa
 #define IPC_HEADER_SIZE        20u
 #define IPC_MAX_PAYLOAD_SIZE  65536u
 #define IPC_MAX_RECORD_SIZE   (IPC_HEADER_SIZE + IPC_MAX_PAYLOAD_SIZE)
+#define IPC_FLAG_CLOSE_AFTER_SEND  0x0001u
 
 typedef struct ipc_channel ipc_channel_t;
 
@@ -633,6 +634,7 @@ void ipc_channel_close(ipc_channel_t **channel);
 ##### seqpacket與queue規則
 
 - 每個record明確編碼20-byte header與body；先驗證加總overflow、65,536-byte payload上限、flags／reserved及type方向，不cast成native struct。
+- `reserved` 與未定義的 `flags` bit 必須為 0。只接受 `TO_CLIENT` 搭配完整公開 `ERROR` frame 設定 `IPC_FLAG_CLOSE_AFTER_SEND`。編碼及解碼皆驗證此限制。ERROR code 的選擇由 Room 負責。
 - `sendmsg`成功必須是完整record；`EINTR`重試，`EAGAIN`保留整則queued record，短send或`EMSGSIZE`視為transport／設定錯誤，不把剩餘內容當TCP續送。
 - `recvmsg`提供可容納65,556 bytes的buffer並檢查實際長度與`MSG_TRUNC`；header宣稱長度必須等於record實際長度。
 - queue同時受「最多256則」與決策門選定的byte cap約束，任一先到即`IPC_QUEUE_FULL`。byte cap固定計算每則完整encoded record長度（header加payload），message cap另限制queue node數量；allocator額外成本不冒充精確值，改以Linux RSS與queue峰值測量記錄。
@@ -642,6 +644,10 @@ void ipc_channel_close(ipc_channel_t **channel);
 ##### 路由與session／self patch
 
 Worker送`CLIENT_FRAME`與`CLIENT_GONE`時由本地slot填入worker／connection／generation。收到`TO_CLIENT`時先查三元組；找不到活slot或generation不符就丟棄並計數。B03指定連線回覆批次先驗證這條路徑，包含WELCOME、PING／PONG及INPUT／ACK。
+
+Room 決定以 `ROOM_FULL`、`WAD_MISMATCH`、`SESSION_MISMATCH` 或 `MATCH_IN_PROGRESS` 結束連線時，以原 route 送出 `TO_CLIENT`，放入完整公開 `ERROR` 並設 `IPC_FLAG_CLOSE_AFTER_SEND`。新連線在 COUNTDOWN／RUNNING 送 `HELLO` 時，Room 回 `MATCH_IN_PROGRESS`，維持既有房間狀態且不配置 session 或玩家名額。
+
+Worker 核對 route 後把 `ERROR` 排到 TCP sendq 尾端，進入 `CLOSING`。此後停止轉送該連線的新請求，也不再加入後續回覆或快照。既有待送 frame 保持原順序，短寫／`EAGAIN` 依原 offset 續送。從 `ERROR` 成功入列起使用 Worker 的固定、有界 monotonic 送出期限。可寫事件及部分送出都不延長期限。當 `ERROR` 的最後一個 byte 交給本機 TCP 後立即關閉，不等待 Client 的回覆。逾時、TCP sendq 滿或 socket 不可恢復的錯誤也走統一 close。Worker 依下方通知規則送 `CLIENT_GONE`，未配置 session 時填 0。B03 以可控制的時鐘及送出期限驗證此路徑，B05 將其納入 Worker 的期限管理。
 
 B／C待審的加入取消規則見`02_architecture_interfaces.md`。Worker要追蹤HELLO是否已成功排入該IPC channel，即使尚未取得session，也要在Client斷線、join reply逾時或WELCOME送不出去時清理。若HELLO已排入，`CLIENT_GONE`依同一channel FIFO跟在HELLO之後，已知session時填非0，未知時填0。可靠通知無法入列時關閉該Worker資料channel，由Room的EOF路徑清理。
 
@@ -657,6 +663,7 @@ Worker遇Room資料EOF立即停止accept與新業務，再走B06的有界控制�
 | B02 TCP／epoll | 逐byte、合包、多frame、EINTR／EAGAIN、半關閉、accept burst、slot重用、double event、sendq滿、公平預算、至少兩Worker接線 | 自動測試結果與每Worker接受／收送計數；不宣稱真Room結果 |
 | B03 codec／transport | 各type固定bytes、錯誤type／方向／flags／reserved／長度、最大record、`MSG_TRUNC`、EOF、`EMSGSIZE`、queue message／byte cap、snapshot替換、可靠訊息不丟 | golden bytes、Linux seqpacket spike、sanitizer與queue峰值 |
 | B03路由／fanout | 舊generation、未知connection、WELCOME綁定、兩Worker同時廣播、各Client session／self／last sequence、CRC重算、模板不被污染 | Client端以A02重新解碼每個frame並比對固定預期 |
+| B03 拒絕後關線 | 旗標的合法與非法固定 records。舊 generation 無法關閉新連線。短寫／EAGAIN 後仍依序送完 ERROR，sendq 滿、socket 錯誤或到期時關閉 | 正常路徑在 EOF 前解出完整 ERROR。各關線路徑至多送一次 CLIENT_GONE，加入前的 session 為 0。慢接收端的關閉不影響同 Worker 其他 Client |
 
 測試需在Linux執行；Windows只可做文件與純資料檢查，不能作為epoll、fork或`SOCK_SEQPACKET`通過證據。可用ASan／UBSan驗證單元與短期多程序測試，但fork failure injection、`/proc` FD核對及真socket buffer行為仍須保存實際Linux結果。
 
@@ -699,7 +706,7 @@ Room event loop同時等待四個Worker資料channel與自己的Master control c
 
 | 事件 | Room必做 | B審查重點 |
 | --- | --- | --- |
-| `CLIENT_FRAME` HELLO | 驗證route尚未綁定、公開session=0、WAD／狀態／容量；配置session與player後以同route回`TO_CLIENT` WELCOME | WELCOME前不在Worker自行配置session；route完全來自IPC header |
+| `CLIENT_FRAME` HELLO | 驗證route尚未綁定、公開session=0、WAD／狀態／容量。允許時配置 session 與 player，依原 route 回 `TO_CLIENT` WELCOME。要求拒絕並關閉時，依原 route 回帶 `IPC_FLAG_CLOSE_AFTER_SEND` 的 `TO_CLIENT` ERROR | Worker 依 IPC header 的 route 驗證，並負責實際送出及關閉。WELCOME 前不自行配置 session |
 | `CLIENT_FRAME` PING | 完成session／狀態驗證，原樣回PONG | 仍走Room端到端路徑，不由Worker短路；PONG保持request ID與8-byte值 |
 | `CLIENT_FRAME` READY／INPUT／LEAVE等 | decode Body、驗證session與phase，呼叫C的`room_on_*`／遊戲DTO，逐請求回ACK／ERROR | 一個合法request有明確回覆；Worker不合併帶request ID的INPUT |
 | `CLIENT_GONE` | 先比對完整route。session非0再比對session。session為0依加入取消契約清掉同route已占用的名額 | 包含尚未取得WELCOME的斷線。route不符、重複GONE或EOF不重複釋放 |

@@ -28,6 +28,7 @@
 | ADR22 | 同一game tick前收到多筆有效INPUT時只套用最新一筆turn | 使用者確認；被取代INPUT的turn不累加、不延後補算，每個input_seq最多套用一次並記錄被取代數量；A／C／D依同一語意實作與測試 |
 | ADR23 | 固定地圖一致性採方案A，不新增ruleset／geometry digest欄位 | 使用者確認；正式展示使用同一已驗證commit、WAD SHA-256及WELCOME episode／map，C與D以T16比較套用固定規則後的地圖摘要。這是整合驗證，不宣稱握手能自動拒絕任意不同build |
 | ADR24 | 採用人員核准的 Agent 試行流程 | 2026-12-11 組長核准 B 主責的 [I01 導入批次](plans/B/tasks/I01.md)直接在本機 `main-dev` 提交。日常任務仍依 ADR21 使用固定角色分支，B 主責原 Makefile 與共用網路庫，A 主責 loadgen 與 1＋99 啟動。採行規則以[協作流程](07_ai_collaboration.md)和[規劃索引](plans/README.md)為準。團隊審查與實際試行待完成，遠端發布由人員另外安排。 |
+| ADR25 | Room 可要求 Worker 送完 ERROR 再關線 | 2026-12-13 B 核准補入規格，依 C 在 [PR #16](https://github.com/AndyGodManofRed/doom_network/pull/16#issuecomment-7671899115) 的建議使用內部 `TO_CLIENT` 旗標。新連線在倒數或比賽中加入也使用此路徑。B03 負責 IPC／Worker，C 在 B04 接入 Room 回覆。詳見 [B03 任務紀錄](plans/B/tasks/B03.md) |
 
 工程選擇是目前可實作的共同基線，不表示使用者逐項指定。I01 review若要變更，記錄新決策、理由、受影響任務與驗收；不要只改某一支AI的prompt。
 
