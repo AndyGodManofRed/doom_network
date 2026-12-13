@@ -32,6 +32,14 @@ void lgb_init(lgb_t *b, unsigned seed)
     b->heading = (uint32_t)rand_r(&b->rng) << 1;
 }
 
+void lgb_set_arena(lgb_t *b, double x, double y, double r)
+{
+    b->has_arena = !b->roamer;
+    b->arena_x = x;
+    b->arena_y = y;
+    b->arena_r = r;
+}
+
 void lgb_on_hit(lgb_t *b, uint16_t attacker)
 {
     b->attacker = attacker;
@@ -104,9 +112,24 @@ static void pick_target(lgb_t *b, const lgp_snapshot_t *s, const lgp_player_t *m
     }
 }
 
+static int outside_arena(const lgb_t *b, const lgp_player_t *me)
+{
+    return b->has_arena
+        && hypot(me->x / 65536.0 - b->arena_x, me->y / 65536.0 - b->arena_y) > b->arena_r;
+}
+
 static void wander(lgb_t *b, const lgp_player_t *me, lgp_input_t *out)
 {
-    if (b->heading_left == 0) {
+    int away = outside_arena(b, me);
+    if (away && !b->was_outside)
+        b->heading_left = 0;                                /* just stepped out: turn back now */
+    b->was_outside = away;
+    if (b->heading_left == 0 && away) {
+        lgp_player_t center = { .x = (int32_t)(b->arena_x * 65536),
+                                .y = (int32_t)(b->arena_y * 65536) };
+        b->heading = bam_to(me, &center);                   /* walk back in */
+        b->heading_left = rnd(b, 35, 70);                   /* 1..2 s, then check again */
+    } else if (b->heading_left == 0) {
         int deg = (int)rnd(b, 0, 180) - 90;                 /* turn -90..+90 deg */
         b->heading += (uint32_t)(int64_t)(deg * (4294967296.0 / 360));
         b->heading_left = rnd(b, 70, 175);                  /* 2..5 s */

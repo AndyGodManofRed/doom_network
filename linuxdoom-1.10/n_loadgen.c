@@ -67,6 +67,8 @@ typedef struct {
     double duration_s, warmup_s, hz;
     uint32_t timeout_ms, join_timeout_ms, start_timeout_ms;
     int mode;
+    int arena;                          /* --arena given */
+    double arena_x, arena_y, arena_r;
 } opts_t;
 
 typedef struct {
@@ -593,6 +595,11 @@ static void write_env(FILE *f, int argc, char **argv, const char *started)
     fprintf(f, "cpu           %s\ncpus_online   %ld\nmemory        %s\n",
             cpu, sysconf(_SC_NPROCESSORS_ONLN), mem);
     fprintf(f, "wad           %s\n", g_opt.wad ? g_opt.wad : "(not given)");
+    if (g_opt.arena)
+        fprintf(f, "arena         %g,%g radius %g (fighters only)\n",
+                g_opt.arena_x, g_opt.arena_y, g_opt.arena_r);
+    else
+        fprintf(f, "arena         (not given)\n");
     fprintf(f, "target        %s:%s%s\ncommand      ", g_opt.host, g_opt.port,
             ntohl(g_addr.sin_addr.s_addr) >> 24 == 127 ? " (loopback: same machine)" : "");
     for (int i = 0; i < argc; i++)
@@ -615,6 +622,7 @@ static void usage(void)
 "  --sync hello|connect      what the barrier releases (hello)\n"
 "  --seed N                  bot seed (1)\n"
 "  --wad FILE                WAD file (must be readable)\n"
+"  --arena X,Y,R             keep fighter bots in this circle (map units)\n"
 "  --out DIR                 results (artifacts/loadgen-<time>-<pid>)\n"
 "transport: %s\n", LG_MAX_CLIENTS, LG_TRANSPORT);
 }
@@ -627,7 +635,7 @@ static int parse_args(int argc, char **argv)
         { "timeout-ms", 1, 0, 't' }, { "join-timeout-ms", 1, 0, 'j' },
         { "start-timeout-ms", 1, 0, 'S' }, { "sync", 1, 0, 'm' },
         { "seed", 1, 0, 's' }, { "out", 1, 0, 'o' }, { "wad", 1, 0, 'W' },
-        { 0, 0, 0, 0 } };
+        { "arena", 1, 0, 'A' }, { 0, 0, 0, 0 } };
     g_opt = (opts_t){ .host = "127.0.0.1", .port = "55029", .clients = 100, .seed = 1,
                       .duration_s = 300, .warmup_s = 10, .hz = 35, .timeout_ms = 2000,
                       .join_timeout_ms = 3000, .start_timeout_ms = 60000 };
@@ -646,6 +654,12 @@ static int parse_args(int argc, char **argv)
         case 's': g_opt.seed = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'o': g_opt.out = optarg; break;
         case 'W': g_opt.wad = optarg; break;
+        case 'A':
+            if (sscanf(optarg, "%lf,%lf,%lf", &g_opt.arena_x, &g_opt.arena_y,
+                       &g_opt.arena_r) != 3 || !(g_opt.arena_r > 0))
+                return -1;
+            g_opt.arena = 1;
+            break;
         case 'm':
             if (strcmp(optarg, "hello") == 0) g_opt.mode = MODE_HELLO_SYNC;
             else if (strcmp(optarg, "connect") == 0) g_opt.mode = MODE_CONNECT_SYNC;
@@ -754,6 +768,8 @@ static int setup(run_t *r)
         s->ping = &g_ping[i];
         s->rx = lgp_conn_new();
         lgb_init(&s->bot, g_opt.seed * 1000003u + i);
+        if (g_opt.arena)
+            lgb_set_arena(&s->bot, g_opt.arena_x, g_opt.arena_y, g_opt.arena_r);
         if (!s->rx || lgs_thread_init(s->st, cap) < 0 || lgs_thread_init(s->ping, pcap) < 0)
             goto oom;
     }
