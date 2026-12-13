@@ -49,7 +49,8 @@ gcc $CFLAGS -o "$OUT/doom-loadgen" "$DOOMDIR/n_loadgen.c" "$DOOMDIR/n_lgstats.c"
 
 echo "== 1. normal run, client forks a child"
 start_room 99
-FAKE_SPAWN_CHILD=1 run 1-normal --duration 3
+# launcher stdin is a regular file here; the client must still get /dev/null
+FAKE_SPAWN_CHILD=1 run 1-normal --duration 3 < "$0"
 sed 's/^/    /' "$D.out" | grep -E 'launcher|LG_EVENT' | head -20
 kid=$(sed -n 's/^fake_child pid=//p' "$D/client.log")
 check '[ $rc -eq 0 ]' "exit 0 (got $rc)"
@@ -57,6 +58,7 @@ check 'grep -q "bots joined: 99/99" "$D/launcher.log"' "99/99 bots joined"
 check 'grep -q "room check ok: 99 players" "$D/launcher.log"' "ROOM_STATUS and MATCH_START show 99 players"
 check 'grep -q "^client_ready" "$D/client.log" && grep -q "client ready" "$D/launcher.log"' "client ready seen"
 check 'grep -q "DNET_RUN_ID=run-" "$D/client.log"' "client got DISPLAY and DNET_RUN_ID"
+check 'grep -qx "fake_stdin=/dev/null" "$D/client.log"' "client stdin is /dev/null"
 check '[ -s "$D/loadgen/summary.csv" ]' "loadgen results saved"
 check 'gone "$(pid_of client "$D")" && gone "$kid"' "client and its child are gone"
 
@@ -103,6 +105,60 @@ D="$RUNS/7-bad-path"
 rc=$?
 check '[ $rc -eq 1 ] && grep -q "exit 127" "$D/launcher.log"' "exit 1, exec failure reported"
 
+check 'kill -0 "$ROOM"' "external server (fake room) left running"
+
+echo "== 8. T10 watch: server tree (parent shell + fake room child)"
+kill "$ROOM" 2>/dev/null; wait "$ROOM" 2>/dev/null; ROOM=""
+setsid bash -c '"$0" --port "$1" --expected 99 --countdown-ms 500 & wait' \
+    "$OUT/lg_fake_room" "$PORT" >> "$RUNS/room.log" 2>&1 &
+TREE=$!
+sleep 0.3
+run 8-watch --duration 4 --watch-pid "$TREE" --watch-interval-ms 200
+check '[ $rc -eq 0 ]' "exit 0 (got $rc)"
+check 'grep -q "watch: lg_fake_room pid" "$D/launcher.log"' "child process under the watched pid is found"
+rows=$(awk -F, '$5 == "lg_fake_room" && $2 == "measure"' "$D/resources.csv" | wc -l)
+check '[ "$rows" -ge 10 ]' "resources.csv has $rows measure rows for the room"
+check 'awk -F, "\$1 == \"lg_fake_room\" && \$4 > 0 && \$11 >= 0" "$D/resources_summary.csv" | grep -q .' \
+      "summary has room memory, fds and cpu"
+check 'awk -F, "\$1 == \"lg_fake_room\" && \$10 >= 99" "$D/resources_summary.csv" | grep -q .' \
+      "window ends before the bots leave (99 sockets still open)"
+grep "watch: lg_fake_room pid.*rss" "$D/launcher.log" | sed 's/^/    /'
+kill -- -"$TREE" 2>/dev/null; wait "$TREE" 2>/dev/null
+
+echo "== 9. T10 watch: server dies during the run"
+start_room 99
+D="$RUNS/9-server-crash"
+"$OUT/run-1plus99" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
+    --port "$PORT" --warmup 0 --expect-players 99 --start-timeout 5 --duration 10 \
+    --watch-pid "$ROOM" --watch-interval-ms 200 --out "$D" > "$D.out" 2>&1 &
+L=$!
+sleep 3; kill "$ROOM"; wait "$ROOM" 2>/dev/null; ROOM=""
+wait "$L"; rc=$?
+check '[ $rc -eq 1 ] && grep -q "reason: server process lg_fake_room pid .* exited" "$D/launcher.log"' \
+      "exit 1, server exit reported as the reason"
+check 'gone "$(pid_of client "$D")" && gone "$(pid_of loadgen "$D")"' "own children still cleaned up"
+
+echo "== 10. T10 watch: memory growth is caught (control: a process that leaks 1 MB/s)"
+start_room 99
+python3 -c 'import time
+a = []
+while True:
+    a.append(bytearray(100000)); time.sleep(0.1)' &
+LEAK=$!
+run 10-leak --duration 4 --warmup 1 --watch-pid "$LEAK" --watch-interval-ms 200 \
+    --max-rss-growth-kb 1000
+kill "$LEAK"; wait "$LEAK" 2>/dev/null
+growth=$(awk -F, '$1 == "total" { print $7 }' "$D/resources_summary.csv")
+check '[ $rc -eq 1 ] && grep -q "reason: server memory grew" "$D/launcher.log"' "exit 1, growth over the limit"
+check '[ "${growth:-0}" -gt 1000 ]' "measured growth ${growth} kB"
+
+echo "== 11. T10 watch: pid does not exist"
+D="$RUNS/11-bad-pid"
+"$OUT/run-1plus99" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
+    --port "$PORT" --duration 2 --watch-pid 2147483 --out "$D" > "$D.out" 2>&1
+rc=$?
+check '[ $rc -eq 1 ] && grep -q "watched server pid not found" "$D/launcher.log"' "exit 1 before anything starts"
+check '! grep -q "client started" "$D/launcher.log"' "client not started"
 check 'kill -0 "$ROOM"' "external server (fake room) left running"
 echo
 echo "evidence directory: $RUNS"
