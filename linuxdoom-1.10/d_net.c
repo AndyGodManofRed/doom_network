@@ -636,6 +636,20 @@ static int	client_ticlimit;	// -fakesnap_tics, 0 = run forever
 static boolean	client_fakesource;
 static int	client_fakebad;		// -fakesnap_bad N: corrupt every Nth
 
+// D02a: snapshots come from the network thread in i_net.c instead.
+static boolean	client_threadsource;
+static boolean	client_threadstarted;	// spawn positions were sent
+static unsigned	client_inputseq;
+
+#define CLIENT_END_TICLIMIT	0
+#define CLIENT_END_SIGNAL	1
+#define CLIENT_END_LINKDOWN	2
+#define CLIENT_END_OVERFLOW	3	// a reliable event was lost
+static const char*	client_endnames[] =
+{
+    "ticlimit", "signal", "link_down", "event_overflow"
+};
+
 
 //
 // D_ClientValidSnapshot
@@ -1012,9 +1026,13 @@ D_FakeSnapshotStep
 // Prints the evidence line for tests/d01_fakesnap_smoke.sh and exits.
 // Plain exit like the headless loop: I_Quit would also rewrite ~/.doomrc.
 //
-static void D_ClientFinish (void)
+static void D_ClientFinish (int reason)
 {
-    int		i;
+    i_netstats_t	ns;
+    int			i;
+
+    // Stop and join the network thread before anything is torn down.
+    I_NetClientStop ();
 
     printf ("d01 summary: tics=%d dropped_tics=%d applied=%d rejected=%d"
 	    " unknown_players=%d link_errors=%d respawns=%d"
@@ -1036,11 +1054,101 @@ static void D_ClientFinish (void)
 		    players[i].mo->z >> FRACBITS,
 		    players[i].health, client_life[i],
 		    (int)(players[i].mo->state - states));
+
+    if (client_threadsource)
+    {
+	I_NetClientGetStats (&ns);
+	printf ("d02 summary: source=thread reason=%s signal=%d"
+		" thread_started=%d thread_joined=%d"
+		" snaps_published=%lu snaps_taken=%lu snaps_overwritten=%lu"
+		" inputs_sent=%lu inputs_consumed=%lu inputs_dropped=%lu"
+		" inputs_highwater=%u events_posted=%lu events_highwater=%u"
+		" overflow=%d\n",
+		client_endnames[reason], I_NetClientQuitSignal (),
+		ns.started, ns.joined,
+		ns.snap_published, ns.snap_taken, ns.snap_overwritten,
+		ns.in_sent, ns.in_consumed, ns.in_dropped,
+		ns.in_highwater, ns.ev_posted, ns.ev_highwater,
+		ns.overflow);
+    }
+    // stdout may be a pipe (the launcher): do not leave this buffered.
     fflush (stdout);
 
     I_ShutdownSound ();
     I_ShutdownGraphics ();
-    exit (0);
+    exit (reason == CLIENT_END_LINKDOWN
+	  || reason == CLIENT_END_OVERFLOW ? 3 : 0);
+}
+
+
+//
+// D_ClientThreadTic
+// D02a: one tic of exchange with the network thread. Returns true when
+// snap holds a new snapshot. Runs on the main thread and never blocks.
+//
+static boolean
+D_ClientThreadTic
+( const ticcmd_t*	cmd,
+  d_snapshot_t*		snap )
+{
+    i_netout_t		msg;
+    i_netevent_t	ev;
+    int			i;
+
+    memset (&msg, 0, sizeof(msg));
+
+    if (!client_threadstarted)
+    {
+	// Stand-in only: tell the fake source where the level put the
+	// two players. A real server decides this itself.
+	msg.kind = I_NETOUT_FAKESTART;
+	for (i=0 ; i<2 ; i++)
+	{
+	    msg.x[i] = players[i].mo->x;
+	    msg.y[i] = players[i].mo->y;
+	    msg.angle[i] = players[i].mo->angle;
+	}
+	I_NetClientSend (&msg);
+	client_threadstarted = true;
+    }
+
+    msg.kind = I_NETOUT_INPUT;
+    msg.seq = ++client_inputseq;
+    msg.forwardmove = cmd->forwardmove;
+    msg.sidemove = cmd->sidemove;
+    msg.angleturn = cmd->angleturn;
+    msg.buttons = cmd->buttons;
+    I_NetClientSend (&msg);
+
+    while (I_NetClientGetEvent (&ev))
+    {
+	if (ev.kind == I_NETEV_DOWN)
+	{
+	    printf ("D_ClientThreadTic: network source stopped"
+		    " (code %d)\n", ev.code);
+	    D_ClientFinish (CLIENT_END_LINKDOWN);
+	}
+    }
+
+    // A full event queue refuses new events. The refused one may have
+    // been I_NETEV_DOWN, so waiting for it could last forever: a lost
+    // reliable event ends the session the same way a broken link does.
+    if (I_NetClientOverflow ())
+    {
+	printf ("D_ClientThreadTic: a reliable network event was lost"
+		" (event queue overflow)\n");
+	D_ClientFinish (CLIENT_END_OVERFLOW);
+    }
+
+    if (!I_NetClientGetSnapshot (snap))
+	return false;
+
+    // Stand-in only: the fake thread may not read the map, so the
+    // floor height is filled in here. Ids were not validated yet.
+    for (i=0 ; i<snap->player_count && i<D_SNAP_MAX_PLAYERS ; i++)
+	snap->players[i].z = D_FakeFloorZ (snap->players[i].x,
+					   snap->players[i].y);
+    return true;
 }
 
 
@@ -1054,9 +1162,13 @@ static void D_ClientTic (void)
     ticcmd_t		cmd;
     player_t*		p;
 
+    // D02a: SIGTERM/SIGINT only set a flag; the orderly exit is here.
+    if (client_threadsource && I_NetClientQuitSignal ())
+	D_ClientFinish (CLIENT_END_SIGNAL);
+
     I_StartTic ();
     D_ProcessEvents ();
-    G_BuildTiccmd (&cmd);	// D01: only the fake source reads it
+    G_BuildTiccmd (&cmd);	// only the fake sources read it
     maketic++;
 
     // The menu may request a new game, load or save; the client cannot
@@ -1073,6 +1185,8 @@ static void D_ClientTic (void)
     {
 	if (client_fakesource && D_FakeSnapshotStep (&cmd, &snap))
 	    D_ApplySnapshot (&snap);
+	if (client_threadsource && D_ClientThreadTic (&cmd, &snap))
+	    D_ApplySnapshot (&snap);
 
 	// Before the first snapshot there is still something to draw.
 	p = &players[consoleplayer];
@@ -1088,7 +1202,7 @@ static void D_ClientTic (void)
     client_stats.tics++;
 
     if (client_ticlimit && client_stats.tics >= client_ticlimit)
-	D_ClientFinish ();
+	D_ClientFinish (CLIENT_END_TICLIMIT);
 }
 
 
@@ -1110,6 +1224,10 @@ static void D_ClientRunTics (void)
     {
 	oldtime = now - 1;
 	started = true;
+	// After I_InitGraphics, whose SIGINT handler calls I_Quit from
+	// signal context; with a second thread that is not acceptable.
+	if (client_threadsource)
+	    I_NetClientInstallSignals ();
     }
 
     // Sleep in short steps until the next tic instead of spinning.
@@ -1141,16 +1259,29 @@ static void D_ClientRunTics (void)
 //
 static void D_ClientCheckParms (void)
 {
+    const char*	host;
+    int		port;
     int		p;
 
-    if (!M_CheckParm ("-fakesnap"))
+    client_threadsource = M_CheckParm ("-fakesnap_thread") != 0;
+
+    // D02a checks -connect but cannot connect: TCP arrives with D02b.
+    if (I_NetClientConnectParms (&host, &port) && !client_threadsource)
+	I_NetClientArgError ("-connect %s port %d: TCP is not implemented"
+			     " yet (D02b); add -fakesnap_thread to run the"
+			     " fake thread source", host, port);
+
+    if (!M_CheckParm ("-fakesnap") && !client_threadsource)
 	return;
 
     if (netgame)
 	I_Error ("-fakesnap cannot be combined with -net");
+    if (M_CheckParm ("-fakesnap") && client_threadsource)
+	I_NetClientArgError ("-fakesnap and -fakesnap_thread are two"
+			     " different sources");
 
     d_clientmode = true;
-    client_fakesource = true;
+    client_fakesource = !client_threadsource;
 
     p = M_CheckParm ("-fakesnap_tics");
     if (p && p < myargc-1)
@@ -1170,6 +1301,27 @@ static void D_ClientCheckParms (void)
 
     printf ("D_ClientCheckParms: snapshot client, FAKE source (test"
 	    " stand-in), 2 players, tic_limit=%d\n", client_ticlimit);
+
+    if (client_threadsource)
+    {
+	int	fault = I_NETFAKE_NOFAULT;
+
+	// Test faults of the stand-in, see i_net.h.
+	if (M_CheckParm ("-fakesnap_thread_nostart"))
+	    fault = I_NETFAKE_NOSTART;
+	else if (M_CheckParm ("-fakesnap_thread_flood"))
+	    fault = I_NETFAKE_FLOOD;
+
+	p = M_CheckParm ("-fakesnap_thread_fail");
+	p = (p && p < myargc-1) ? atoi (myargv[p+1]) : 0;
+	// The display is not open yet: I_Error would crash in
+	// I_ShutdownGraphics, so leave the way argument errors do.
+	if (!I_NetClientStartFake (p > 0 ? p : 0, fault))
+	    I_NetClientArgError ("D_ClientCheckParms: cannot start the"
+				 " network thread");
+	printf ("D_ClientCheckParms: fake source runs on the network"
+		" thread\n");
+    }
 }
 
 
@@ -1233,6 +1385,10 @@ void D_QuitNetGame (void)
 	
     if (debugfile)
 	fclose (debugfile);
+
+    // D02a: I_Quit and I_Error come through here. No-op when the
+    // network thread is not running or was already joined.
+    I_NetClientStop ();
 		
     if (!netgame || !usergame || consoleplayer == -1 || demoplayback)
 	return;

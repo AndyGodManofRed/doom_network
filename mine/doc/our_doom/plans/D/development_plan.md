@@ -1,17 +1,73 @@
 # 角色 D 開發規劃
 
-- 角色主責：D
-- 狀態：草案。待角色主責補齊及核准。
-- 基準 commit、版本和核准引用：待填。
+- 角色主責：D（圖形 Client）。架構核准人：團隊尚未指定。
+- 版本與狀態：v1，已核准。凍結前臨時版（最小 L2），適用至 2026-12-13 功能凍結；凍結前須補成完整 L2 並重新核准。
+- 核准：角色 D 主責於 2026-12-11 在任務對話中核准本版內容，並指示以「已由角色 D 負責人核准」記錄。非作者審查尚未進行。
+- 來源基準：`main-dev@08cdc74`（合併進 `d` 後的 `d@5851343`）。任務狀態以[任務板](../../08_decisions_tasks.md)為準，查證日期 2026-12-11。
 
 ## 目標與責任邊界
 
-圖形 Client、網路執行緒、快照與顯示。依[分工邊界](../../10_team_boundaries.md)確認跨角色交付。
+把原 `linuxxdoom` 改成圖形 Client：網路執行緒、快照套用與顯示、HUD、D 端 Logging 接入。依[分工邊界](../../10_team_boundaries.md)與[工作分解](../../05_work_breakdown.md)確認跨角色交付。
+
+主責任務為 D01、D02、D03、D04、D05、D07。D06 由 A 主責，D 只審查圖形展示結果，計畫檔在 `plans/A/tasks/`。
+
+主責檔案：`i_net.*`、`i_netq.h`、`d_net.*`、`i_video.c`、`r_*`、HUD。`d_net.h` 的變更須請 C 共審。`d_main.c`、`g_game.c`、`doomdef.h`、`p_*` 由 C 協調；`Makefile` 與 `n_*` 共用庫由 B 主責。
+
+已核對的原碼現況（2026-12-11，`d@4ca0411`）：
+
+- `d_net.c` 有 D01 的快照 Client 模式（`-fakesnap`）與 D02a 的執行緒來源接點（`-fakesnap_thread`）。
+- `i_net.c` 仍保留原版 UDP P2P，並新增 D02a 的網路執行緒；沒有 TCP。
+- `Makefile` 仍是原版單一 `linuxxdoom` target，沒有 `-pthread`，沒有 `libdnet.a`。
+- B 的 A01／A02／A03／A07 在任務板為 TODO，基準上沒有正式協定標頭、共用庫或假 Server。
+- `MAXPLAYERS` 仍為 4；C04 只完成盤點。
+
+待驗證假設：
+
+- B 的最小庫與假 Server 的交付日未知。
+- `d_snapshot_t`（D01 暫用）在 A01 合併後改用 B 的型別或加轉換層，待 B、C 決定。
+- 位置 helper 暫用 `P_UnsetThingPosition`／`P_SetThingPosition`，`netgame` 維持 `false`，兩項待 C 確認。
+
+## 模組設計與協作
+
+- 主迴圈：`TryRunTics`、`NetUpdate`、`D_CheckNetGame` 在 Client 模式分流到 `D_ClientRunTics`，不呼叫 `G_Ticker`／`P_Ticker`。只有主執行緒修改 DOOM 狀態與操作 X11。
+- 快照套用：`D_ApplySnapshot` 先驗證整份快照，非法則整份丟棄；再以位置 helper 更新角色，並用本地對照表把姿態轉成原有狀態。
+- 網路執行緒：`i_netq.h` 定義三個有界通道（最新快照、可靠事件、輸入）與啟停；執行緒不呼叫 DOOM／X11，錯誤經事件佇列交給主執行緒。
+- 協定耦合規則：D02／D03 不可耦合至 A 的臨時協定（`n_lgproto.h`、`n_lgproto_test.c`、`lg_fake_room`），須等 B 的正式 `libdnet.a`。
+- 啟動器契約（A 的 `tools/run_1plus99.c`）：以 `-connect <host> -port <port>` 啟動，等待輸出含 `client_ready` 的一行，結束時送 SIGTERM、3 秒後 SIGKILL。`client_ready` 的輸出時機待與 A 約定，屬 D03。
 
 ## 任務順序與相依
 
-依[工作分解](../../05_work_breakdown.md)整理順序、依賴與交付。實際任務主責以[任務板](../../08_decisions_tasks.md)為準。
+| Task ID | 交付 | 依賴 | 受影響模組 | 驗收／T ID | 任務計畫 |
+| --- | --- | --- | --- | --- | --- |
+| D01 | 假快照驅動兩名玩家 | 無 | `d_net.c`、`d_net.h` | T17；T15 的圖形半邊 | 凍結前已合併（PR #4），任務檔未建立 |
+| D02 階段 a | 網路執行緒與有界佇列骨架 | D01 | `i_netq.h`、`i_net.*`、`d_net.c` | T17；D02 驗收的執行緒部分 | [D02](tasks/D02.md) |
+| D02 階段 b | 真實 TCP 與 codec 串接 | 階段 a；B 的 A03 最小庫、A07 假 Server、Makefile `-pthread` | `i_net.*`、`d_net.c` | T02 的 Client 用法、T12 正常流量 | [D02](tasks/D02.md) 的後續修訂版 |
+| D03 | WELCOME／READY／START、相機、INPUT、`-connect` | D02；C 的 B04 | `i_net.*`、`d_net.c` | T15、T16 | 待建立 |
+| D04 | 真快照套用、玩家增減、life_id、姿態、HUD、手槍 | D03；C 的 C08、C04 | `d_net.c`、HUD、`r_*` | T09、T16 | 待建立 |
+| D05 | 顯示上限、屍體清理、百人視角、FPS | D04；C 的 C07 | `r_*`、`i_video.c` | T10 的圖形指標 | 待建立 |
+| D07 | 圖形文件與截圖、`client_ready` 與失聯 log、與 A 啟動器對接 | A 的 D06、A06；B 的 B06、A03 logger | D 端 Logging、文件 | T19 的 D 端、T18 | 待建立 |
+
+跨角色阻塞點：
+
+| 阻塞點 | 提供者 | 影響 | 解除前 D 的做法 |
+| --- | --- | --- | --- |
+| `libdnet.a`（codec、CRC、sendq、時間）與假 Server | B（A01–A03、A07） | D02 階段 b 起 | 只做與位元組格式無關的部分，不自寫 codec |
+| Makefile 加 `-pthread`、連結 `libdnet.a` | B（A07） | D02 起 | 以 `CC=` 覆寫帶入 `-pthread`，不改 Makefile |
+| `d_net.h` 共審、位置 helper、`netgame` 值 | C | D01、D04 | 新介面優先放 `i_net.h` |
+| 真 Room 接線、真快照、百人出生、`MAXPLAYERS`=100 | C（B04、C08、C07、C04） | D03–D05 | 只用編號 0–3 的玩家 |
+| `n_log` | B（A03） | D07 | 暫用單行輸出，欄位名對齊 [Logging](../../11_logging.md) |
 
 ## 里程碑與驗證
 
-待主責記錄預計交付、驗證環境、命令及依賴。相關欄位見[角色計畫範本](../templates/role_plan.md)。
+- 驗證環境：WSL2 Ubuntu 26.04、gcc 15.2、8-bit Xephyr（`Xephyr :3 -screen 1280x800x8`）。建置命令 `make CC="gcc -std=gnu17 -fpermissive -pthread"`。
+- 既有入口：`bash linuxdoom-1.10/tests/d01_fakesnap_smoke.sh`、`bash linuxdoom-1.10/tests/d02_net_thread_smoke.sh`。兩者都要先開 8-bit 顯示。
+- 每個任務都跑 T17（舊單機回歸）。T15 自 D03、T16 等 C02 的摘要定義、T09 等 D04 之後、T19 等 B 的 logger。
+- 風險：今天是 12-11，凍結是 12-13。只有 D02 階段 a 不受他人阻塞；B 的交付若未在凍結前進 `main-dev`，階段 b 與 D03 無法完成真連線。是否調整範圍由團隊決定。
+- 已知的既有問題（不屬於 D 的檔案，尚待告知其主責，見 [D02](tasks/D02.md) 的交接）：`i_sound.c` 每幀對檔案描述符 0 寫入音效緩衝，stdin 是無人讀取的 socket 時主執行緒會永久阻塞。
+- 尚需取得：非作者審查、D01 與 D02 階段 a 的主責導讀、C 對 `d_net.h` 的共審、架構核准人指定後的補核准。
+
+## 版本紀錄
+
+| 版本 | 日期 | 內容 |
+| --- | --- | --- |
+| v1 | 2026-12-11 | 凍結前臨時版：角色、任務順序、相依與阻塞點。適用至 2026-12-13。 |
