@@ -7,6 +7,7 @@ B 負責 Server 基礎、共用網路庫、Logging 與 Makefile 整合。A／C�
 | [B 開發路線圖](development_plan.md) | 公開協定、共用庫與建置、多程序與 IPC、真 Room 整合與可靠性 | A01、A02、A03、A07、B01、B02、B03、B05、B06、B07 |
 | [A01 公開協定與黃金測資](tasks/A01.md) | 介面、固定測資、驗證與共用審查 | A01 |
 | [A07 圖形 Client 的 pthread 建置](tasks/A07.md) | Makefile 旗標、隔離建置與 D02a 驗證 | A07 |
+| [B01 Master 啟動與設定](tasks/B01.md) | Server 設定契約、解析與驗證 | B01 |
 | [B03 拒絕後關線規格](tasks/B03.md) | Room 終止性錯誤回覆、Worker 送出與關線的責任及驗收 | B03 |
 | [I01 導入紀錄](tasks/I01.md) | 四角色 Agent 流程的本機導入範圍與驗證 | I01 |
 

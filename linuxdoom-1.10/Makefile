@@ -33,6 +33,7 @@ COMMON_TESTS = $(addprefix $(O)/tests/,a03_time_test a03_hash_test a03_sendq_tes
 COMMON_TEST_CFLAGS ?= -std=gnu11 -Wall -Wextra -Wpedantic -Werror
 LOG_TEST = $(O)/tests/a03_log_test
 MOCK_SERVER = $(O)/tests/dnet-mock-server
+SERVER_CONFIG_TEST = $(O)/tests/b01_server_config_test
 PYTHON ?= python3
 MOCK_WAD ?= ../doom1.wad
 DNET_OBJS = $(addprefix $(O)/common/,n_proto.o n_proto_body.o n_crc.o n_time.o n_hash.o n_socket.o \
@@ -111,10 +112,11 @@ CLIENT_DEPS = $(CLIENT_OBJS:.o=.d)
 
 all:	 $(O)/linuxxdoom
 
-.PHONY: all clean lib test-proto test-common test-logger test-mock-server
+.PHONY: all clean lib test-proto test-common test-logger test-mock-server test-server-config
 
 clean:
 	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(COMMON_TESTS) $(LOG_TEST) $(MOCK_SERVER)
+	rm -f $(SERVER_CONFIG_TEST)
 	rm -f $(DNET_OBJS) $(DNET_DEPS) $(DNET_LIB) $(DNET_LIB).tmp
 
 lib: $(DNET_LIB)
@@ -176,6 +178,12 @@ test-mock-server: $(MOCK_SERVER)
 
 $(MOCK_SERVER): tests/dnet_mock_server.c $(DNET_LIB) n_proto.h n_types.h n_hash.h n_socket.h n_time.h Makefile | $(O)/tests
 	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $< $(DNET_LIB) $(DNET_LIBS) -o $@
+
+test-server-config: $(SERVER_CONFIG_TEST)
+	"$(SERVER_CONFIG_TEST)"
+
+$(SERVER_CONFIG_TEST): tests/b01_server_config_test.c i_server.c i_server.h n_log.h $(DNET_LIB) Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG $(filter %.c,$^) $(DNET_LIB) $(DNET_LIBS) -o $@
 
 $(O) $(O)/tests $(O)/common $(O)/lib:
 	mkdir -p $@
