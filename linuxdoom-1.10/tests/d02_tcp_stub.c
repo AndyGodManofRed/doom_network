@@ -34,12 +34,14 @@
 enum {
     SC_NORMAL, SC_WAD_MISMATCH, SC_IN_PROGRESS, SC_NO_WELCOME,
     SC_DISCONNECT, SC_ERROR_CLOSE, SC_BAD_CRC, SC_HALF_FRAME,
-    SC_SLOW_READ, SC_STALL, SC_NO_PONG, SC_SHUTDOWN, SC_BAD_SESSION
+    SC_SLOW_READ, SC_STALL, SC_NO_PONG, SC_SHUTDOWN, SC_BAD_SESSION,
+    SC_ERROR_RECOVER
 };
 static const char *sc_names[] = {
     "normal", "wad-mismatch", "match-in-progress", "no-welcome",
     "disconnect-after-start", "error-then-close", "bad-crc", "half-frame",
-    "slow-read", "stall", "no-pong", "shutdown", "bad-session"
+    "slow-read", "stall", "no-pong", "shutdown", "bad-session",
+    "error-then-recover"
 };
 #define SC_COUNT ((int)(sizeof sc_names / sizeof sc_names[0]))
 
@@ -317,6 +319,7 @@ int main(int argc, char **argv)
 {
     int port = 0, max_ms = 30000, lfd, one = 1, i, snaps = 0, done = 0;
     int reading = 1, special_done = 0;
+    uint64_t close_at = 0;
     struct sockaddr_in sa;
     dnet_decoder_t *dec;
     uint64_t resume_at = 0;
@@ -434,6 +437,11 @@ int main(int argc, char **argv)
             printf("stub: MATCH_START\n");
         }
 
+        if (close_at && now >= close_at) {
+            printf("stub: closing long after the ERROR\n");
+            done = 1;
+            continue;
+        }
         if (started && now >= next_snap) {
             int ok;
             next_snap += 100000000ull; /* 10 Hz */
@@ -460,6 +468,13 @@ int main(int argc, char **argv)
                     usleep(300000);
                     done = 1;
                     continue;
+                case SC_ERROR_RECOVER:
+                    /* The same ERROR, but the service goes on: INPUT_ACK
+                     * and PONG keep coming for three seconds before the
+                     * close, which this ERROR must then not explain. */
+                    send_error(DNET_ERROR_RATE_LIMIT, 0, SESSION);
+                    close_at = now + 3000000000ull;
+                    break;
                 case SC_BAD_CRC:
                     send_snapshot(1, 0);
                     continue;

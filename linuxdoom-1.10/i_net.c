@@ -589,6 +589,7 @@ typedef struct
     boolean		have_input;
     i_netout_t		input;		// newest unsent input
     boolean		fire;		// union of BT_ATTACK over merged inputs
+    int			err_open;	// ERROR code no reply has followed yet
 
     // Counters; the main thread reads them after the join.
     i_netstats_t	st;
@@ -856,8 +857,10 @@ static void I_NetTcpError (nettcp_t* t)
     int		code = t->rx->body.error.code;
 
     t->st.tcp_errors_in++;
-    // From now on a close by the peer is explained by this ERROR.
-    t->st.tcp_error = code;
+    t->st.tcp_error = code;	// the last one, for the summary
+    // A close by the peer is explained by this ERROR, until the server
+    // answers one of our requests again (I_NetTcpReplied).
+    t->err_open = code;
 
     // A refused join, and the codes after which the server closes.
     if (t->state < NETTCP_ST_RUNNING
@@ -869,6 +872,16 @@ static void I_NetTcpError (nettcp_t* t)
 	|| code == DNET_ERROR_WAD_MISMATCH
 	|| code == DNET_ERROR_SESSION_MISMATCH)
 	I_NetTcpEnd (t, I_NetTcpErrorEnd (code));
+}
+
+// The server answered a request of ours, so it is serving us again: an
+// earlier ERROR no longer explains a close that comes later. Broadcast
+// frames (SNAPSHOT, ROOM_STATUS) do not count, they are not sent because
+// of us and may sit between an ERROR and the close.
+static void I_NetTcpReplied (nettcp_t* t)
+{
+    if (t->frame->header.request_id)
+	t->err_open = 0;
 }
 
 // One complete frame is in t->frame.
@@ -930,6 +943,7 @@ static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
 	    t->state = NETTCP_ST_LOBBY;
 	    t->deadline = 0;	// waiting for the room is not a timeout
 	    I_NetTcpEvent (l, I_NETEV_READY_ACK, 0);
+	    I_NetTcpReplied (t);
 	}
 	break;
 
@@ -955,6 +969,7 @@ static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
 
       case DNET_OP_INPUT_ACK:
 	t->st.tcp_acks++;
+	I_NetTcpReplied (t);
 	break;
 
       case DNET_OP_COMBAT_EVENT:
@@ -963,6 +978,7 @@ static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
 
       case DNET_OP_PONG:
 	t->st.tcp_pongs++;
+	I_NetTcpReplied (t);
 	if (t->rx->body.ping.client_monotonic_ns <= t->now)
 	    t->st.tcp_rtt_us =
 		(t->now - t->rx->body.ping.client_monotonic_ns)/1000;
@@ -1011,9 +1027,10 @@ static void I_NetTcpPeerGone (nettcp_t* t, int err)
 
     if (t->state == NETTCP_ST_LEAVING)
 	t->state = NETTCP_ST_CLOSED;	// we asked to leave
-    else if (t->st.tcp_error)
-	// The server said why before it closed: keep that reason.
-	I_NetTcpEnd (t, I_NetTcpErrorEnd (t->st.tcp_error));
+    else if (t->err_open)
+	// The server said why and answered nothing since: keep that
+	// reason.
+	I_NetTcpEnd (t, I_NetTcpErrorEnd (t->err_open));
     else
 	I_NetTcpEnd (t, I_NETEND_LINK);
 }

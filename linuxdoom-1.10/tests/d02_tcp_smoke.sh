@@ -12,7 +12,8 @@
 #   2. HELLO/WELCOME/READY/READY_ACK/MATCH_START, SNAPSHOT in, INPUT out,
 #      PING/PONG, LEAVE on exit
 #   3. frames split into small pieces by the peer
-#   4. refused joins: ERROR then close keeps the ERROR as the reason
+#   4. refused joins: ERROR then close keeps the ERROR as the reason;
+#      ERROR, replies again, a close much later: link_down
 #   5. cannot connect, no WELCOME: ends by itself
 #   6. peer disappears, bad CRC, half a frame, wrong session, no PONG
 #   7. SERVER_SHUTDOWN
@@ -167,6 +168,14 @@ check "error_code=6, not link_down"             [ "$(field error_code "$TC")" = 
 run errclose error-then-close ""
 ended errclose 3 server_error
 check "ERROR(10) then close: reason keeps the ERROR" [ "$(field error_code "$TC")" = 10 ]
+# The same ERROR, then three more seconds of INPUT_ACK and PONG before
+# the close: the old ERROR does not explain it (B's review of PR #19).
+run errrecover error-then-recover ""
+ended errrecover 3 link_down
+check "ERROR(10), replies again, close later: link_down; error_code still 10, errors_in=1" \
+    [ "$(field error_code "$TC")" = 10 -a "$(field errors_in "$TC")" = 1 ]
+check "the match went on after the ERROR: $(field acks "$TC") INPUT_ACK, $(field pongs "$TC") PONG" \
+    [ "$(field acks "$TC")" -ge 100 -a "$(field pongs "$TC")" -ge 1 ]
 
 echo "== 5. no connection, no WELCOME"
 t0=$(now_ms)
