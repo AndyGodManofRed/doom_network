@@ -22,6 +22,13 @@ check() { if eval "$1"; then echo "PASS: $2"; else echo "FAIL: $2"; fails=$((fai
 kv() { awk -F, -v k="$1" '$1 == k { print $2 }' "$2/summary.csv"; }
 colsum() { awk -F, -v c="$2" 'NR > 1 { s += $c } END { print s + 0 }' "$1"; }
 between() { awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v >= lo && v <= hi) }'; }
+# Each run logs to $LOGS/a04-NAME/logs (run id a04-NAME). logsum NAME checks
+# that log with a_log_summary.py; lev / ltid / lrs read the counts it printed.
+LOGS="$RUNS/logs"
+logsum() { LS="$RUNS/$1.logsum"; python3 "$DOOMDIR/tests/a_log_summary.py" "$LOGS"/a04-"$1"/logs/loadgen-*.log > "$LS"; }
+lev() { awk -v e="$1" '$1 == "event" && $2 == e { n = $3 } END { print n + 0 }' "$LS"; }
+ltid() { awk -v e="$1" '$1 == "event" && $2 == e { n = $4 } END { print n + 0 }' "$LS"; }
+lrs() { awk -v e="$1" -v r="$2" '$1 == "reason" && $2 == e && $3 == r { n = $4 } END { print n + 0 }' "$LS"; }
 
 ROOM=""
 stop_room() {
@@ -43,7 +50,8 @@ start_room() {
 lg() {
     local name=$1; shift
     D="$RUNS/$name"
-    "$LG" --port "$PORT" --warmup 0 --out "$D" "$@" > "$D.out" 2>&1
+    DNET_RUN_ID="a04-$name" "$LG" --port "$PORT" --warmup 0 --out "$D" --log-dir "$LOGS" "$@" \
+        > "$D.out" 2>&1
     rc=$?
 }
 
@@ -66,6 +74,14 @@ check '[ "$(kv joined "$D")" = 100 ] && [ "$(kv started "$D")" = 100 ]' "100 joi
 sent=$(kv sent "$D")
 check '[ "$sent" -ge 27440 ] && [ "$sent" -le 28560 ]' "measured INPUT $sent within 2% of 28000"
 check '[ "$(kv ok "$D")" = "$sent" ]' "every INPUT acknowledged"
+check 'logsum 1-100' "log is valid JSON Lines from one process"
+check '[ "$(ls "$LOGS/a04-1-100/logs" | wc -l)" = 1 ]' "one log file for 100 bots"
+check '[ "$(lev session_joined)" = 100 ] && [ "$(ltid session_joined)" = 100 ]' \
+    "log: 100 session_joined from 100 bot threads"
+check '[ "$(lev match_start)" = 100 ] && [ "$(lev loadgen_summary)" = 1 ]' "log: 100 match_start, 1 summary"
+check '[ "$(lev loadgen_stats)" -ge 9 ]' "log: one stats line per second ($(lev loadgen_stats))"
+check '[ "$(kv log_dropped "$D")" = 0 ] && [ "$(kv log_written "$D")" = "$(awk "/^lines/ { print \$2 }" "$LS")" ]' \
+    "logger dropped 0, written = lines in the file ($(kv log_written "$D"))"
 rows=$(( $(wc -l < "$D/samples.csv") - 1 ))
 check '[ "$rows" -eq "$(colsum "$D/per_second.csv" 3)" ]' "samples.csv rows = per_second sum ($rows)"
 check 'between "$(kv snapshot_hz "$D")" 9.5 10.5' "snapshots $(kv snapshot_hz "$D") /s per player"
@@ -87,7 +103,7 @@ check '[ $rc -eq 0 ] && [ "$(kv started "$D")" = 100 ]' "exit 0, 100 started"
 echo "== 3. server stalls 2.5 s, INPUT timeout 1 s"
 start_room 20
 "$LG" --port "$PORT" --clients 20 --warmup 0 --duration 10 --timeout-ms 1000 \
-    --out "$RUNS/3-stall" > "$RUNS/3-stall.out" 2>&1 &
+    --out "$RUNS/3-stall" --log-dir "$LOGS" > "$RUNS/3-stall.out" 2>&1 &
 L=$!; D="$RUNS/3-stall"
 sleep 3; kill -STOP "$ROOM"; sleep 2.5; kill -CONT "$ROOM"
 wait "$L"; rc=$?
@@ -103,30 +119,35 @@ start_room 100
 lg 4-room-full --clients 101 --duration 2
 check '[ $rc -eq 1 ]' "exit 1 (got $rc)"
 check '[ "$(kv joined "$D")" = 100 ] && [ "$(kv join_room_full "$D")" = 1 ]' "100 joined, 1 ROOM_FULL"
+check 'logsum 4-room-full && [ "$(lrs join_failed room_full)" = 1 ]' "log: 1 join_failed room_full"
 
 echo "== 5. join while the match runs"
 start_room 20
-"$LG" --port "$PORT" --clients 20 --warmup 0 --duration 5 --out "$RUNS/5-main" \
+"$LG" --port "$PORT" --clients 20 --warmup 0 --duration 5 --out "$RUNS/5-main" --log-dir "$LOGS" \
     > "$RUNS/5-main.out" 2>&1 &
 L=$!
 sleep 2
 lg 5-late --clients 1 --duration 1
 wait "$L"
 check '[ $rc -eq 1 ] && [ "$(kv join_match_in_progress "$D")" = 1 ]' "late player gets MATCH_IN_PROGRESS"
+check 'logsum 5-late && [ "$(lrs join_failed match_in_progress)" = 1 ]' "log: join_failed match_in_progress"
 
 echo "== 6. server silent 8 s: 6 s heartbeat limit"
 start_room 10
-"$LG" --port "$PORT" --clients 10 --warmup 0 --duration 30 --out "$RUNS/6-silent" \
+DNET_RUN_ID=a04-6-silent "$LG" --port "$PORT" --clients 10 --warmup 0 --duration 30 \
+    --out "$RUNS/6-silent" --log-dir "$LOGS" \
     > "$RUNS/6-silent.out" 2>&1 &
 L=$!; D="$RUNS/6-silent"
 sleep 2; kill -STOP "$ROOM"
 wait "$L"; rc=$?
 kill -CONT "$ROOM"
 check '[ $rc -eq 1 ] && [ "$(kv silence_lost "$D")" = 10 ]' "all 10 sessions dropped by silence, exit 1"
+check 'logsum 6-silent && [ "$(lrs connection_lost silence)" = 10 ]' "log: 10 connection_lost silence"
 
 echo "== 7. SIGINT"
 start_room 100
-"$LG" --port "$PORT" --clients 100 --warmup 0 --duration 60 --out "$RUNS/7-sigint" \
+DNET_RUN_ID=a04-7-sigint "$LG" --port "$PORT" --clients 100 --warmup 0 --duration 60 \
+    --out "$RUNS/7-sigint" --log-dir "$LOGS" \
     > "$RUNS/7-sigint.out" 2>&1 &
 L=$!; D="$RUNS/7-sigint"
 sleep 3
@@ -134,11 +155,14 @@ t0=$(date +%s%N); kill -INT "$L"; wait "$L"; rc=$?
 ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 check '[ $rc -eq 130 ] && [ $ms -lt 2000 ]' "exit 130 after ${ms} ms"
 check '[ "$(kv interrupted "$D")" = 1 ]' "results saved, marked interrupted"
+check 'logsum 7-sigint && [ "$(lev stop_requested)" = 1 ] && [ "$(lev loadgen_summary)" = 1 ]' \
+    "log: stop_requested and the summary still written"
 
 echo "== 8. ThreadSanitizer, 30 bots"
 start_room 30
 D="$RUNS/8-tsan"
-"$LG-tsan" --port "$PORT" --clients 30 --warmup 0 --duration 3 --out "$D" > "$D.out" 2>&1
+"$LG-tsan" --port "$PORT" --clients 30 --warmup 0 --duration 3 --out "$D" --log-dir "$LOGS" \
+    > "$D.out" 2>&1
 rc=$?
 check '[ $rc -eq 0 ] && ! grep -q ThreadSanitizer "$D.out"' "exit 0, no data race report"
 

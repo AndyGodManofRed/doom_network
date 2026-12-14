@@ -13,11 +13,20 @@ RUNS="$REPO/artifacts/d06-smoke-$(date +%Y%m%d-%H%M%S)"
 PORT="${D06_PORT:-55993}"
 CFLAGS="-std=gnu17 -O2 -g -Wall -Wextra -Werror -pthread"
 DNET=("$DOOMDIR/linux/lib/libdnet.a" -lcrypto -pthread)     # arrays keep paths with spaces whole
+unset DNET_RUN_ID          # each run makes its own id unless a scenario sets one
 
 fails=0
 check() { if eval "$1"; then echo "PASS: $2"; else echo "FAIL: $2"; fails=$((fails + 1)); fi; }
 pid_of() { sed -n "s/.*$1 started: pid \([0-9]*\).*/\1/p" "$2/launcher.log"; }
 gone() { [ -n "$1" ] && ! kill -0 "$1" 2>/dev/null; }
+# JSONL logs: $LOGS/<run-id>/logs, one file per process (launcher, loadgen).
+# logdir D: that directory for the run in $D; logsum FILE checks one log
+# with a_log_summary.py, lev / lrs read the counts it printed.
+LOGS="$RUNS/logs"
+logdir() { echo "$LOGS/$(sed -n 's/.* run \(run-[0-9-]*\):.*/\1/p' "$1/launcher.log" | head -1)/logs"; }
+logsum() { LS="$1.logsum"; python3 "$DOOMDIR/tests/a_log_summary.py" "$1" > "$LS"; }
+lev() { awk -v e="$1" '$1 == "event" && $2 == e { n = $3 } END { print n + 0 }' "$LS"; }
+lrs() { awk -v e="$1" -v r="$2" '$1 == "reason" && $2 == e && $3 == r { n = $4 } END { print n + 0 }' "$LS"; }
 
 ROOM=""
 # start_room EXPECTED [args]: a fresh lobby
@@ -34,7 +43,7 @@ trap '[ -n "$ROOM" ] && kill "$ROOM" 2>/dev/null' EXIT
 run() {
     local name=$1; shift
     D="$RUNS/$name"
-    "$OUT/run-1plus99" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
+    "$OUT/run-1plus99" --log-dir "$LOGS" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
         --port "$PORT" --warmup 0 --expect-players 99 --start-timeout 5 \
         --out "$D" "$@" > "$D.out" 2>&1
     rc=$?
@@ -43,7 +52,7 @@ run() {
 mkdir -p "$OUT" "$RUNS"
 echo "== build"
 make -s -C "$DOOMDIR" lib &&
-gcc $CFLAGS -o "$OUT/run-1plus99" "$DOOMDIR/tools/run_1plus99.c" &&
+gcc $CFLAGS -o "$OUT/run-1plus99" "$DOOMDIR/tools/run_1plus99.c" "${DNET[@]}" &&
 gcc $CFLAGS -o "$OUT/lg_fake_client" "$DOOMDIR/tests/lg_fake_client.c" &&
 gcc $CFLAGS -o "$OUT/lg_fake_room" "$DOOMDIR/tests/lg_fake_room.c" "$DOOMDIR/n_lgproto_dnet.c" \
     "${DNET[@]}" -lm &&
@@ -64,6 +73,14 @@ check 'grep -q "DNET_RUN_ID=run-" "$D/client.log"' "client got DISPLAY and DNET_
 check 'grep -qx "fake_stdin=/dev/null" "$D/client.log"' "client stdin is /dev/null"
 check '[ -s "$D/loadgen/summary.csv" ]' "loadgen results saved"
 check 'gone "$(pid_of client "$D")" && gone "$kid"' "client and its child are gone"
+LD=$(logdir "$D")
+check '[ -f "$(ls "$LD"/launcher-*.log)" ] && [ -f "$(ls "$LD"/loadgen-*.log)" ]' \
+    "launcher and loadgen logs in one run directory"
+check 'logsum "$(ls "$LD"/launcher-*.log)" && [ "$(lev child_started)" = 2 ] && [ "$(lev client_ready)" = 1 ]' \
+    "launcher log: 2 children started, client ready"
+check '[ "$(lev bots_joined)" = 1 ] && [ "$(lev match_start)" = 1 ] && [ "$(lrs launcher_result ok)" = 1 ]' \
+    "launcher log: bots joined, match start, result ok"
+check 'logsum "$(ls "$LD"/loadgen-*.log)" && [ "$(lev session_joined)" = 99 ]' "loadgen log: 99 session_joined"
 
 echo "== 2. client never ready"
 start_room 99
@@ -87,7 +104,7 @@ check 'gone "$(pid_of client "$D")"' "client is gone"
 echo "== 5. SIGINT to the launcher"
 start_room 99
 D="$RUNS/5-sigint"
-"$OUT/run-1plus99" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
+"$OUT/run-1plus99" --log-dir "$LOGS" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
     --port "$PORT" --warmup 0 --expect-players 99 --duration 30 --out "$D" > "$D.out" 2>&1 &
 L=$!
 sleep 3; kill -INT "$L"; wait "$L"; rc=$?
@@ -103,10 +120,13 @@ check '[ $rc -eq 1 ] && grep -q "not all bots joined" "$D/launcher.log"' "exit 1
 echo "== 7. bad loadgen path"
 start_room 99
 D="$RUNS/7-bad-path"
-"$OUT/run-1plus99" --client "$OUT/lg_fake_client" --loadgen /nonexistent/doom-loadgen \
+"$OUT/run-1plus99" --log-dir "$LOGS" --client "$OUT/lg_fake_client" --loadgen /nonexistent/doom-loadgen \
     --port "$PORT" --duration 2 --out "$D" > "$D.out" 2>&1
 rc=$?
 check '[ $rc -eq 1 ] && grep -q "exit 127" "$D/launcher.log"' "exit 1, exec failure reported"
+check 'grep -q "exec failed: /nonexistent/doom-loadgen" "$D/loadgen.log"' "child wrote why exec failed"
+check 'logsum "$(ls "$(logdir "$D")"/launcher-*.log)" && [ "$(lrs launcher_result failed)" = 1 ]' \
+    "launcher log: result failed"
 
 check 'kill -0 "$ROOM"' "external server (fake room) left running"
 
@@ -131,7 +151,7 @@ kill -- -"$TREE" 2>/dev/null; wait "$TREE" 2>/dev/null
 echo "== 9. T10 watch: server dies during the run"
 start_room 99
 D="$RUNS/9-server-crash"
-"$OUT/run-1plus99" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
+"$OUT/run-1plus99" --log-dir "$LOGS" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
     --port "$PORT" --warmup 0 --expect-players 99 --start-timeout 5 --duration 10 \
     --watch-pid "$ROOM" --watch-interval-ms 200 --out "$D" > "$D.out" 2>&1 &
 L=$!
@@ -157,12 +177,21 @@ check '[ "${growth:-0}" -gt 1000 ]' "measured growth ${growth} kB"
 
 echo "== 11. T10 watch: pid does not exist"
 D="$RUNS/11-bad-pid"
-"$OUT/run-1plus99" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
+"$OUT/run-1plus99" --log-dir "$LOGS" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
     --port "$PORT" --duration 2 --watch-pid 2147483 --out "$D" > "$D.out" 2>&1
 rc=$?
 check '[ $rc -eq 1 ] && grep -q "watched server pid not found" "$D/launcher.log"' "exit 1 before anything starts"
 check '! grep -q "client started" "$D/launcher.log"' "client not started"
 check 'kill -0 "$ROOM"' "external server (fake room) left running"
+echo "== 12. DNET_RUN_ID from the caller (e.g. the same id as the server)"
+start_room 99
+DNET_RUN_ID=d06-shared run 12-run-id --duration 2
+check '[ $rc -eq 0 ] && grep -q " run d06-shared:" "$D/launcher.log"' "exit 0, launcher kept the run id"
+check 'ls "$LOGS"/d06-shared/logs/launcher-*.log "$LOGS"/d06-shared/logs/loadgen-*.log > /dev/null' \
+    "launcher and loadgen logs both under d06-shared"
+DNET_RUN_ID=bad/id run 12-bad-run-id --duration 2
+check '[ $rc -eq 2 ] && grep -q "DNET_RUN_ID must be" "$D.out"' "exit 2, run id with / refused"
+check '[ ! -e "$D" ]' "nothing started, no output dir"
 echo
 echo "evidence directory: $RUNS"
 [ "$fails" -eq 0 ] && echo "D06 launcher smoke: ALL PASS" || { echo "D06 launcher smoke: $fails FAILED"; exit 1; }

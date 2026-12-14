@@ -7,6 +7,10 @@
  * Each child runs in its own process group; cleanup signals only those
  * groups (TERM, then KILL after --grace-ms). The server is never touched.
  * --watch-pid samples the server tree from /proc for T10 (memory, fds, cpu).
+ * Key steps also go to the shared n_log JSONL log (11_logging.md) in
+ * <log-dir>/<run-id>/logs, next to the loadgen's log of the same run.
+ * Set DNET_RUN_ID before starting the server and the launcher to put
+ * all their logs under one run id.
  *
  * Exit: 0 ok, 1 run failed, 2 usage, 130 interrupted.
  */
@@ -27,6 +31,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../n_log.h"
+
 #define MAX_ARGS 32
 
 typedef struct {
@@ -40,7 +46,7 @@ typedef struct {
 } child_t;
 
 static struct {
-    const char *client, *loadgen, *host, *port, *wad, *display, *out;
+    const char *client, *loadgen, *host, *port, *wad, *display, *out, *log_dir;
     const char *ready_pattern;
     const char *client_args[MAX_ARGS], *lg_args[MAX_ARGS];
     int nclient_args, nlg_args;
@@ -55,6 +61,7 @@ static int sigpipe_fd[2];
 static volatile sig_atomic_t n_interrupts;
 static uint64_t t_start;
 static FILE *evlog;
+static n_log_t *g_log;                  /* NULL when the logger could not start */
 
 /* events parsed from child output */
 static int client_ready, joined_seen;
@@ -85,6 +92,18 @@ static void ev(const char *fmt, ...)
         fprintf(evlog, "+%.3f %s\n", t, msg);
         fflush(evlog);
     }
+}
+
+/* Log one launcher step. Only the main thread logs, never the signal
+ * handler. reason must be a short token; message may be free text. */
+static void lg(n_log_level_t level, const char *event, const char *reason,
+               const char *message, const n_log_counter_t *c, size_t n)
+{
+    n_log_event_t e = { .level = level, .component = "launcher", .event = event,
+                        .reason = reason, .message = message,
+                        .counters = c, .counter_count = n };
+    if (g_log)
+        n_log_emit(g_log, &e);
 }
 
 /* Self-pipe: the handler only writes one byte; the main loop does the work. */
@@ -444,6 +463,10 @@ static void reap(void)
             c->exited = 1;
             c->status = st;
             ev("%s pid %d ended: %s", c->name, (int)c->pid, status_str(st));
+            n_log_counter_t k[] = { { "pid", (uint64_t)c->pid },
+                { WIFSIGNALED(st) ? "signal" : "exit_code",
+                  (uint64_t)(WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st)) } };
+            lg(N_LOG_INFO, "child_exit", c->name, NULL, k, 2);
             if (c == &loadgen)
                 t_lg_end = now_ns();
         }
@@ -503,7 +526,11 @@ static int spawn(child_t *c, char *const argv[])
         dup2(p[1], STDOUT_FILENO);
         dup2(p[1], STDERR_FILENO);
         execvp(argv[0], argv);
-        fprintf(stderr, "exec %s: %s\n", argv[0], strerror(errno));
+        /* the logger thread may hold a stdio lock at fork time: write(), no stdio */
+        static const char msg[] = "exec failed: ";
+        if (write(STDERR_FILENO, msg, sizeof msg - 1) < 0
+            || write(STDERR_FILENO, argv[0], strlen(argv[0])) < 0
+            || write(STDERR_FILENO, "\n", 1) < 0) { /* nothing more to do */ }
         _exit(127);
     }
     setpgid(pid, pid);                  /* same call in parent avoids a race */
@@ -512,6 +539,8 @@ static int spawn(child_t *c, char *const argv[])
     c->pid = pid;
     c->fd = p[0];
     ev("%s started: pid %d (%s)", c->name, (int)pid, argv[0]);
+    n_log_counter_t k[] = { { "pid", (uint64_t)pid } };
+    lg(N_LOG_INFO, "child_started", c->name, NULL, k, 1);
     return 0;
 }
 
@@ -527,6 +556,7 @@ static void stop_child(child_t *c)
         pump(deadline);
     if (!c->exited || group_alive(c)) {
         ev("%s group %d still alive, SIGKILL", c->name, (int)c->pid);
+        lg(N_LOG_WARN, "child_killed", c->name, NULL, NULL, 0);
         kill(-c->pid, SIGKILL);
         deadline = now_ns() + 2000000000ull;
         while ((!c->exited || group_alive(c)) && now_ns() < deadline)
@@ -570,7 +600,10 @@ static void usage(void)
 "  --watch-interval-ms MS       (1000)\n"
 "  --max-rss-growth-kb KB       fail if server memory grows more while measuring\n"
 "  --grace-ms MS                TERM -> KILL wait (3000)\n"
-"  --out DIR                    (artifacts/<run-id>)\n");
+"  --out DIR                    (artifacts/<run-id>)\n"
+"  --log-dir DIR                JSONL logs in DIR/<run-id>/logs, also for the\n"
+"                               loadgen (artifacts)\n"
+"  env DNET_RUN_ID              run id to use (else run-<time>-<pid>)\n");
 }
 
 static int parse(int argc, char **argv)
@@ -584,10 +617,11 @@ static int parse(int argc, char **argv)
         { "join-timeout", 1, 0, 'J' }, { "start-timeout", 1, 0, 'T' },
         { "expect-players", 1, 0, 'E' }, { "grace-ms", 1, 0, 'g' }, { "out", 1, 0, 'o' },
         { "watch-pid", 1, 0, 'P' }, { "watch-interval-ms", 1, 0, 'i' },
-        { "max-rss-growth-kb", 1, 0, 'M' },
+        { "max-rss-growth-kb", 1, 0, 'M' }, { "log-dir", 1, 0, 'G' },
         { 0, 0, 0, 0 } };
     o.host = "127.0.0.1"; o.port = "55029"; o.display = ":3";
     o.ready_pattern = "client_ready";
+    o.log_dir = "artifacts";
     o.bots = 99; o.seed = 1; o.duration = 300; o.warmup = 10;
     o.ready_timeout = 60; o.join_timeout = 30; o.start_timeout = 60; o.grace_ms = 3000;
     int c;
@@ -610,6 +644,7 @@ static int parse(int argc, char **argv)
         case 'E': o.expect_players = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'g': o.grace_ms = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'o': o.out = optarg; break;
+        case 'G': o.log_dir = optarg; break;
         case 'P': mon.root = (pid_t)strtol(optarg, NULL, 10); break;
         case 'i': mon.interval_ms = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'M': mon.max_growth_kb = strtol(optarg, NULL, 10); break;
@@ -642,16 +677,36 @@ static int parse(int argc, char **argv)
 
 static char run_id[64];
 
-/* Run id, output dir, launcher.log, signal handling. */
-static int setup(void)
+/* Keep DNET_RUN_ID if the caller set one (e.g. the same id as the server),
+ * else make run-YYYYmmdd-HHMMSS-pid. Same rule as n_log: 1-63 of
+ * [A-Za-z0-9_-]; the id is also a directory name. */
+static int pick_run_id(void)
 {
-    static char outbuf[256];
-    char path[4096];
+    const char *env = getenv("DNET_RUN_ID");
+    if (env && *env) {
+        size_t n = strspn(env, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
+        if (env[n] != '\0' || n >= sizeof run_id) {
+            fprintf(stderr, "run-1plus99: DNET_RUN_ID must be 1-63 of A-Z a-z 0-9 _ -\n");
+            return -1;
+        }
+        memcpy(run_id, env, n + 1);
+        return 0;
+    }
     time_t wall = time(NULL);
     struct tm tmv;
     localtime_r(&wall, &tmv);
     strftime(run_id, sizeof run_id, "run-%Y%m%d-%H%M%S", &tmv);
     snprintf(run_id + strlen(run_id), sizeof run_id - strlen(run_id), "-%d", (int)getpid());
+    return 0;
+}
+
+/* Run id, output dir, launcher.log, signal handling. */
+static int setup(void)
+{
+    static char outbuf[256];
+    char path[4096];
+    if (pick_run_id() < 0)
+        return -1;
     if (!o.out) {
         snprintf(outbuf, sizeof outbuf, "artifacts/%s", run_id);
         o.out = outbuf;
@@ -675,6 +730,24 @@ static int setup(void)
     setenv("DNET_RUN_ID", run_id, 1);   /* inherited by both children */
     ev("run %s: %u bots + 1 client -> %s:%s, output %s",
        run_id, o.bots, o.host, o.port, o.out);
+
+    /* The logger starts a writer thread; later fork()s only exec (see spawn).
+     * Console output off: ev() already prints every step. */
+    n_log_config_t cfg;
+    n_log_config_defaults(&cfg);
+    cfg.role = "launcher";
+    cfg.run_id = run_id;
+    cfg.output_root = o.log_dir;
+    cfg.console_level = N_LOG_OFF;
+    n_log_result_t rc = n_log_init(&cfg, &g_log);
+    if (rc < 0) {
+        ev("logger off (n_log_init %d)", (int)rc);
+        g_log = NULL;
+    } else {
+        ev("log: %s/%s/logs", o.log_dir, run_id);
+        n_log_counter_t k[] = { { "bots", o.bots }, { "expect_players", o.expect_players } };
+        lg(N_LOG_INFO, "launcher_start", NULL, NULL, k, 2);
+    }
     return 0;
 }
 
@@ -731,8 +804,10 @@ static const char *start_client(void)
         if (now_ns() >= deadline) return "client not ready in time";
         pump(deadline);
     }
-    if (client_ready && !n_interrupts)
+    if (client_ready && !n_interrupts) {
         ev("client ready");
+        lg(N_LOG_INFO, "client_ready", NULL, NULL, NULL, 0);
+    }
     return NULL;
 }
 
@@ -756,6 +831,7 @@ static const char *start_bots(void)
         argv[k++] = "--seed";     argv[k++] = num[3];
         argv[k++] = "--out";      argv[k++] = out;
         if (o.wad) { argv[k++] = "--wad"; argv[k++] = (char *)o.wad; }
+        argv[k++] = "--log-dir";  argv[k++] = (char *)o.log_dir;
         for (int i = 0; i < o.nlg_args; i++)
             argv[k++] = (char *)o.lg_args[i];
         argv[k] = NULL;
@@ -773,6 +849,8 @@ static const char *start_bots(void)
     if (!joined_seen)
         return NULL;
     ev("bots joined: %u/%u", joined_ok, joined_total);
+    n_log_counter_t k[] = { { "ok", joined_ok }, { "total", joined_total } };
+    lg(N_LOG_INFO, "bots_joined", NULL, NULL, k, 2);
     return joined_ok != o.bots ? "not all bots joined" : NULL;
 }
 
@@ -790,6 +868,9 @@ static const char *wait_match(void)
         return NULL;
     ev("room: joined %u ready %u expected %u; MATCH_START players %u; bots started %u/%u",
        room_joined, room_ready, room_expected, match_players, started_ok, o.bots);
+    n_log_counter_t k[] = { { "room_joined", room_joined }, { "room_expected", room_expected },
+                            { "players", match_players }, { "bots_started", started_ok } };
+    lg(N_LOG_INFO, "match_start", NULL, NULL, k, 4);
     if (!match_seen || match_players != o.expect_players)
         return "MATCH_START player count is wrong";
     if (room_expected != o.expect_players || room_joined != o.expect_players)
@@ -847,6 +928,18 @@ static int cleanup(const char *fail)
     ev("result: %s", rc == 0 ? "OK" : rc == 130 ? "INTERRUPTED" : "FAILED");
     if (fail)
         ev("reason: %s", fail);
+    n_log_counter_t k[] = { { "exit_code", (uint64_t)rc }, { "groups_left", (uint64_t)left } };
+    lg(rc == 0 ? N_LOG_INFO : N_LOG_ERROR, "launcher_result",
+       rc == 0 ? "ok" : rc == 130 ? "interrupted" : "failed", fail, k, 2);
+    if (g_log) {
+        n_log_stats_t st = { 0 };
+        int timed_out = n_log_close(&g_log, 2000, &st) == N_LOG_TIMEOUT;
+        uint64_t dropped = 0;
+        for (int i = 0; i < N_LOG_LEVEL_COUNT; i++)
+            dropped += st.dropped[i];
+        ev("logger: written %llu, dropped %llu%s", (unsigned long long)st.written,
+           (unsigned long long)dropped, timed_out ? ", close timed out" : "");
+    }
     if (evlog)
         fclose(evlog);
     if (client.log) fclose(client.log);

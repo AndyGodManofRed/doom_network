@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [A 開發路線圖](development_plan.md) | 待角色主責填寫的草案 | A04、A05、A06、D06 |
 | [A04 改用 libdnet](tasks/A04.md) | loadgen 協定轉接層的計畫、核准與驗證紀錄 | A04 |
+| [A04／D06 接入 Logger](tasks/A04-D06-logging.md) | loadgen 與啟動器接入共用 Logger 的計畫、核准與驗證紀錄 | A04、D06 |
 | [A05 交戰區](tasks/A05.md) | bot 交戰區的計畫、核准與驗證紀錄 | A05 |
 
 資料夾：[設計](design/) · [測試](testing/) · [任務](tasks/)

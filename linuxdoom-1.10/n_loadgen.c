@@ -10,6 +10,10 @@
  *
  * Messages are lgp_msg_t (n_lgproto.h); n_lgproto_dnet.c turns them
  * into DNET frames with B's libdnet.a.
+ *
+ * Logging (11_logging.md): one n_log logger for the whole process, shared
+ * by every session thread. A bot logs only when it joins, starts or loses
+ * its connection; main adds one stats line per second and a summary.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -35,6 +39,7 @@
 #include <unistd.h>
 
 #include "n_lgbot.h"
+#include "n_log.h"
 #include "n_lgproto.h"
 #include "n_lgstats.h"
 
@@ -61,7 +66,7 @@ static const char *join_names[J_COUNT] = { "not_tried", "ok", "connect_failed",
     "error" };
 
 typedef struct {
-    const char *host, *port, *out, *wad;
+    const char *host, *port, *out, *wad, *log_dir;
     unsigned clients, seed;
     double duration_s, warmup_s, hz;
     uint32_t timeout_ms, join_timeout_ms, start_timeout_ms;
@@ -77,8 +82,8 @@ typedef struct {
     lgp_conn_t *rx;
     lgp_msg_t msg;                  /* receive scratch (snapshots are big) */
     int join, started, lost, shutdown;
-    uint16_t player_id;
-    uint32_t session_id, next_req;
+    uint16_t player_id, join_code;  /* join_code: ERROR code that refused us */
+    uint32_t session_id, next_req, start_tick;
     uint64_t t_go_ns, t_connect_ns, t_send_ns, t_reply_ns, t_start_ns;
     uint64_t last_rx_ns;
     /* INPUT requests waiting for INPUT_ACK */
@@ -109,6 +114,7 @@ static atomic_int g_stop, g_reporter = -1;
 static atomic_uint g_done;
 static uint64_t g_t0;               /* steady-state origin */
 static uint64_t g_win_lo, g_win_hi; /* measurement window, absolute ns */
+static n_log_t *g_log;              /* NULL when the logger could not start */
 
 static uint64_t now_ns(void)
 {
@@ -122,6 +128,45 @@ static void on_stop_signal(int sig)
     (void)sig;
     if (atomic_exchange(&g_stop, 1))
         signal(SIGINT, SIG_DFL);    /* second Ctrl-C kills at once */
+}
+
+/* ------------------------------------------------------------ logging */
+
+/* An event for session s (or for the whole run when s is NULL). The
+ * player and session ids are added only once the server gave them. */
+static n_log_event_t lg_event(n_log_level_t level, const char *name, const sess_t *s)
+{
+    n_log_event_t e = { .level = level, .component = "loadgen", .event = name };
+    if (s && s->join == J_OK) {
+        e.present = N_LOG_HAS_PLAYER_ID | N_LOG_HAS_SESSION_ID;
+        e.player_id = s->player_id;
+        e.session_id = s->session_id;
+    }
+    return e;
+}
+
+/* n_log copies the event before it returns; a full queue drops it and
+ * counts the drop, so a slow disk never blocks a bot. */
+static void lg_emit(n_log_event_t *e, const n_log_counter_t *c, size_t n)
+{
+    e->counters = c;
+    e->counter_count = n;
+    if (g_log)
+        n_log_emit(g_log, e);
+}
+
+/* One line per session result, with the bot index as a counter. */
+static void lg_session(n_log_level_t level, const char *name, const sess_t *s,
+                       const char *reason, uint16_t code)
+{
+    n_log_event_t e = lg_event(level, name, s);
+    n_log_counter_t c[] = { { "bot", s->id } };
+    e.reason = reason;
+    if (code) {
+        e.present |= N_LOG_HAS_CODE;
+        e.code = code;
+    }
+    lg_emit(&e, c, 1);
 }
 
 /* ---------------------------------------------------------------- I/O */
@@ -307,6 +352,7 @@ static uint16_t handle(sess_t *s, const lgp_msg_t *m, uint64_t now)
         break;
     case LGP_MATCH_START:
         s->t_start_ns = now;
+        s->start_tick = m->u.start.server_tick;
         if (reporter) {
             printf("LG_EVENT match_start players=%u tick=%u\n",
                    m->u.start.player_count, m->u.start.server_tick);
@@ -409,6 +455,7 @@ static void do_hello(sess_t *s)
         atomic_compare_exchange_strong(&g_reporter, &none, (int)s->id);
     } else if (r == -2) {
         uint16_t c = s->msg.u.error.code;
+        s->join_code = c;
         s->join = c == LGP_E_ROOM_FULL ? J_ROOM_FULL
                 : c == LGP_E_MATCH_IN_PROGRESS ? J_IN_PROGRESS : J_ERROR;
     } else {
@@ -419,13 +466,28 @@ static void do_hello(sess_t *s)
 static void do_ready(sess_t *s)
 {
     uint64_t t = now_ns();
-    if (send_simple(s, LGP_READY) < 0
-        || wait_for(s, LGP_READY_ACK, t + g_opt.timeout_ms * MS) != 1)
+    const char *why = NULL;                 /* log reason when we do not start */
+    int r = send_simple(s, LGP_READY) < 0 ? -1
+          : wait_for(s, LGP_READY_ACK, t + g_opt.timeout_ms * MS);
+    if (r != 1)
+        why = r == 0 ? "ready_ack_timeout" : r == -2 ? "ready_refused" : "closed";
+    else if (s->t_start_ns == 0) {          /* MATCH_START may come early */
+        r = wait_for(s, LGP_MATCH_START, t + g_opt.start_timeout_ms * MS);
+        if (r != 1)
+            why = r == 0 ? "match_start_timeout" : r == -2 ? "server_error" : "closed";
+    }
+    if (why) {
+        if (!atomic_load(&g_stop))
+            lg_session(N_LOG_WARN, "start_failed", s, why,
+                       r == -2 ? s->msg.u.error.code : 0);
         return;
-    if (s->t_start_ns == 0                  /* MATCH_START may come early */
-        && wait_for(s, LGP_MATCH_START, t + g_opt.start_timeout_ms * MS) != 1)
-        return;
+    }
     s->started = 1;
+    n_log_event_t e = lg_event(N_LOG_INFO, "match_start", s);
+    n_log_counter_t c[] = { { "bot", s->id } };
+    e.present |= N_LOG_HAS_SERVER_TICK;
+    e.server_tick = s->start_tick;
+    lg_emit(&e, c, 1);
 }
 
 static int send_input(sess_t *s, uint64_t now)
@@ -515,6 +577,8 @@ static void run_steady(sess_t *s)
 lost:
     s->lost = 1;
     flush_pending(s, LGS_ERROR);
+    lg_session(N_LOG_WARN, "connection_lost", s,
+               s->silence_lost ? "silence" : "closed", 0);
 }
 
 static void *sess_main(void *arg)
@@ -529,6 +593,10 @@ static void *sess_main(void *arg)
         do_connect(s);
     if (s->fd >= 0 && !atomic_load(&g_stop))
         do_hello(s);
+    if (s->join == J_OK)
+        lg_session(N_LOG_INFO, "session_joined", s, NULL, 0);
+    else if (s->join != J_NONE)
+        lg_session(N_LOG_WARN, "join_failed", s, join_names[s->join], s->join_code);
     pthread_barrier_wait(&g_b_joined);
     if (s->join == J_OK && !atomic_load(&g_stop))
         do_ready(s);
@@ -630,6 +698,7 @@ static void usage(void)
 "  --wad FILE                WAD file (must be readable)\n"
 "  --arena X,Y,R             keep fighter bots in this circle (map units)\n"
 "  --out DIR                 results (artifacts/loadgen-<time>-<pid>)\n"
+"  --log-dir DIR             JSONL log under DIR/<run-id>/logs (artifacts)\n"
 "transport: %s\n", LG_MAX_CLIENTS, LG_TRANSPORT);
 }
 
@@ -657,10 +726,11 @@ static int parse_args(int argc, char **argv)
         { "timeout-ms", 1, 0, 't' }, { "join-timeout-ms", 1, 0, 'j' },
         { "start-timeout-ms", 1, 0, 'S' }, { "sync", 1, 0, 'm' },
         { "seed", 1, 0, 's' }, { "out", 1, 0, 'o' }, { "wad", 1, 0, 'W' },
-        { "arena", 1, 0, 'A' }, { 0, 0, 0, 0 } };
+        { "arena", 1, 0, 'A' }, { "log-dir", 1, 0, 'L' }, { 0, 0, 0, 0 } };
     g_opt = (opts_t){ .host = "127.0.0.1", .port = "55029", .clients = 100, .seed = 1,
                       .duration_s = 300, .warmup_s = 10, .hz = 35, .timeout_ms = 2000,
-                      .join_timeout_ms = 3000, .start_timeout_ms = 60000 };
+                      .join_timeout_ms = 3000, .start_timeout_ms = 60000,
+                      .log_dir = "artifacts" };
     int c;
     while ((c = getopt_long(argc, argv, "", lo, NULL)) != -1) {
         switch (c) {
@@ -676,6 +746,7 @@ static int parse_args(int argc, char **argv)
         case 's': g_opt.seed = (unsigned)strtoul(optarg, NULL, 10); break;
         case 'o': g_opt.out = optarg; break;
         case 'W': g_opt.wad = optarg; break;
+        case 'L': g_opt.log_dir = optarg; break;
         case 'A':
             if (parse_arena(optarg) < 0)
                 return -1;
@@ -718,8 +789,9 @@ static void out2(FILE *f, const char *fmt, ...)
 
 /* ------------------------------------------------------------- main steps
  * main() runs these in order:
- *   setup -> start_threads -> wait_join -> wait_start -> run_progress
- *   -> add_totals -> make_report -> write_results -> free_sessions
+ *   setup -> log_start -> start_threads -> wait_join -> wait_start
+ *   -> run_progress -> add_totals -> make_report -> log_finish
+ *   -> write_results -> free_sessions
  */
 
 typedef struct {                    /* what main learns while the run goes */
@@ -729,6 +801,8 @@ typedef struct {                    /* what main learns while the run goes */
     double spread_ms;               /* first to last HELLO send */
     uint64_t stop_ns;               /* when SIGINT/SIGTERM arrived, 0 if never */
     int interrupted;
+    const char *log_state;          /* "ok", "degraded", "off" or "close_timeout" */
+    n_log_stats_t log;              /* final logger counters */
 } run_t;
 
 typedef struct {                    /* per-session counters added up */
@@ -803,6 +877,33 @@ static int setup(run_t *r)
 oom:
     fprintf(stderr, "loadgen: out of memory\n");
     return -1;
+}
+
+/* Start the process logger before any session thread exists. The run id
+ * comes from DNET_RUN_ID (set by run-1plus99) or n_log makes a local one.
+ * A logger failure does not stop the load test; the summary says so. */
+static void log_start(run_t *r)
+{
+    n_log_config_t cfg;
+    n_log_config_defaults(&cfg);
+    cfg.role = "loadgen";
+    cfg.output_root = g_opt.log_dir;
+    n_log_result_t rc = n_log_init(&cfg, &g_log);
+    if (rc < 0) {
+        fprintf(stderr, "loadgen: logger off (n_log_init %d)\n", (int)rc);
+        g_log = NULL;
+        r->log_state = "off";
+        return;
+    }
+    r->log_state = rc == N_LOG_DEGRADED ? "degraded" : "ok";
+    n_log_event_t e = lg_event(N_LOG_INFO, "loadgen_start", NULL);
+    n_log_counter_t c[] = {
+        { "clients", g_opt.clients }, { "seed", g_opt.seed },
+        { "rate_hz", (uint64_t)(g_opt.hz + 0.5) },
+        { "warmup_ms", (uint64_t)(g_opt.warmup_s * 1000) },
+        { "duration_ms", (uint64_t)(g_opt.duration_s * 1000) } };
+    e.reason = mode_names[g_opt.mode];
+    lg_emit(&e, c, sizeof c / sizeof c[0]);
 }
 
 /* One thread per session. Threads start with SIGINT/SIGTERM blocked, so
@@ -909,6 +1010,8 @@ static void run_progress(run_t *r)
         if (atomic_load(&g_stop) && !r->stop_ns) {
             r->stop_ns = now_ns();
             printf("loadgen: stop requested\n");
+            n_log_event_t e = lg_event(N_LOG_INFO, "stop_requested", NULL);
+            lg_emit(&e, NULL, 0);
         }
 
         uint64_t sent = 0, ok = 0, tmo = 0, err = 0, snaps = 0;
@@ -927,6 +1030,12 @@ static void run_progress(run_t *r)
                (unsigned long long)(ok - prev_ok), (unsigned long long)(snaps - prev_snaps),
                (unsigned long long)tmo, (unsigned long long)err);
         fflush(stdout);
+        n_log_event_t e = lg_event(N_LOG_INFO, "loadgen_stats", NULL);
+        n_log_counter_t c[] = {             /* *_per_s: this second; *_total: since start */
+            { "active", n - atomic_load(&g_done) }, { "input_per_s", sent - prev_sent },
+            { "ack_per_s", ok - prev_ok }, { "snap_per_s", snaps - prev_snaps },
+            { "timeouts_total", tmo }, { "errors_total", err } };
+        lg_emit(&e, c, sizeof c / sizeof c[0]);
         prev_sent = sent;
         prev_ok = ok;
         prev_snaps = snaps;
@@ -980,6 +1089,31 @@ static void make_report(const run_t *r, const totals_t *t, report_t *rep)
     lgs_summarize(g_ping, g_opt.clients, &pw, &rep->ping);
     double win_s = (rep->w.window_end_ms - rep->w.window_start_ms) / 1000.0;
     rep->snap_hz = win_s > 0 && r->started ? t->snaps_win / win_s / r->started : 0;
+}
+
+/* Log the summary, then close the logger so its final counters (written,
+ * dropped) can go into summary.txt and summary.csv. */
+static void log_finish(run_t *r, const totals_t *t, const report_t *rep)
+{
+    n_log_event_t e = lg_event(N_LOG_INFO, "loadgen_summary", NULL);
+    n_log_counter_t c[] = {
+        { "joined", r->joined }, { "started", r->started },
+        { "input_sent", rep->input.sent }, { "input_ok", rep->input.ok },
+        { "input_timeouts", rep->input.timeouts }, { "lost", t->lost },
+        { "ack_p99_us", rep->input.p99_us }, { "hits", t->hits } };
+    lg_emit(&e, c, sizeof c / sizeof c[0]);
+    if (!g_log)
+        return;
+    if (n_log_close(&g_log, 2000, &r->log) == N_LOG_TIMEOUT)
+        r->log_state = "close_timeout"; /* handle kept alive; process exits soon */
+}
+
+static uint64_t log_dropped(const run_t *r)
+{
+    uint64_t d = 0;
+    for (int i = 0; i < N_LOG_LEVEL_COUNT; i++)
+        d += r->log.dropped[i];
+    return d;
 }
 
 /* ---------------------------------------------------------- result files */
@@ -1049,6 +1183,10 @@ static int write_summary_txt(const run_t *r, const totals_t *t, const report_t *
     out2(f, "late replies      %llu (after timeout)\nbad replies       %llu\n",
          (unsigned long long)t->late, (unsigned long long)t->bad);
     out2(f, "interrupted       %s\n", r->interrupted ? "yes" : "no");
+    out2(f, "logger            %s, written %llu, dropped %llu, suppressed %llu, "
+            "io failures %llu\n", r->log_state, (unsigned long long)r->log.written,
+         (unsigned long long)log_dropped(r), (unsigned long long)r->log.suppressed,
+         (unsigned long long)r->log.io_failures);
     return f && fclose(f) == 0 ? 0 : -1;
 }
 
@@ -1079,6 +1217,10 @@ static int write_summary_csv(const run_t *r, const totals_t *t, const report_t *
                "late_replies,%llu\nbad_replies,%llu\ninterrupted,%d\n",
             (unsigned long long)t->dead_acks, t->lost, t->silent,
             (unsigned long long)t->late, (unsigned long long)t->bad, r->interrupted);
+    fprintf(f, "log_state,%s\nlog_written,%llu\nlog_dropped,%llu\nlog_suppressed,%llu\n"
+               "log_io_failures,%llu\n", r->log_state, (unsigned long long)r->log.written,
+            (unsigned long long)log_dropped(r), (unsigned long long)r->log.suppressed,
+            (unsigned long long)r->log.io_failures);
     for (int k = 1; k < LGP_E_COUNT; k++)
         fprintf(f, "error_%s,%llu\n", lgp_error_name((unsigned)k),
                 (unsigned long long)t->errs[k]);
@@ -1125,6 +1267,7 @@ int main(int argc, char **argv)
     }
     if (setup(&r) < 0)
         return 2;
+    log_start(&r);
     start_threads();
     wait_join(&r);
     wait_start(&r);
@@ -1132,6 +1275,7 @@ int main(int argc, char **argv)
 
     add_totals(&t);
     make_report(&r, &t, &rep);
+    log_finish(&r, &t, &rep);
     int io_fail = write_results(&r, &t, &rep, argc, argv) < 0;
     free_sessions();
 
