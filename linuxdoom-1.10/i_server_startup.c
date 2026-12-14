@@ -343,8 +343,11 @@ static int monitor_children(master_t *master, bool startup)
             if (signal_event.ssi_signo == SIGINT || signal_event.ssi_signo == SIGTERM) {
                 return 0;
             }
-            fputs("doom-server: child exited\n", stderr);
-            return -1;
+            if (signal_event.ssi_code == CLD_EXITED || signal_event.ssi_code == CLD_KILLED
+                || signal_event.ssi_code == CLD_DUMPED) {
+                fputs("doom-server: child exited\n", stderr);
+                return -1;
+            }
         }
         if (startup && all_ready(master)) {
             return 1;

@@ -1,13 +1,16 @@
 """B01 process, descriptor, startup failure and cleanup checks on Linux."""
 
 import argparse
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
 import selectors
+import signal
 import socket
 import subprocess
 import tempfile
+import time
 
 
 ROLES = ("master", "room", "worker0", "worker1", "worker2", "worker3")
@@ -82,6 +85,37 @@ def verify_port_reusable(port):
         sock.listen()
 
 
+def wait_for_worker_state(pid, stopped):
+    status = Path(f"/proc/{pid}/status")
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        state = next(line.split()[1] for line in status.read_text().splitlines()
+                     if line.startswith("State:"))
+        if (state == "T") == stopped:
+            assert state != "Z", f"Worker {pid} exited"
+            return
+        time.sleep(0.01)
+    raise TimeoutError(f"Worker {pid} did not change stop state")
+
+
+def verify_worker_pause(process, pids, port):
+    worker = pids["worker0"]
+    os.kill(worker, signal.SIGSTOP)
+    try:
+        wait_for_worker_state(worker, stopped=True)
+        try:
+            process.wait(timeout=2.5)
+        except subprocess.TimeoutExpired:
+            verify_descriptor_ownership(pids, port)
+        else:
+            raise AssertionError("Master exited while Worker was stopped")
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(worker, signal.SIGCONT)
+    wait_for_worker_state(worker, stopped=False)
+    verify_descriptor_ownership(pids, port)
+
+
 def normal_startup(executable, wad, log_root, env=None, leaked_fd=False):
     with local_socket() as reserve:
         port = reserve.getsockname()[1]
@@ -106,6 +140,7 @@ def normal_startup(executable, wad, log_root, env=None, leaked_fd=False):
                     raise AssertionError("FD check accepted an inherited data socket")
             else:
                 verify_descriptor_ownership(pids, port)
+                verify_worker_pause(process, pids, port)
             process.terminate()
             _, stderr = process.communicate(timeout=TIMEOUT)
             assert process.returncode == 0, stderr
@@ -194,7 +229,7 @@ def main():
         logs = Path(temp)
         env = dict(os.environ, DNET_RUN_ID="b01-shared-run")
         normal_startup(args.server, args.wad, logs / "normal", env=env)
-        print("B01: six processes, descriptor ownership, per-process log and port reuse passed")
+        print("B01: six processes, Worker pause/resume, descriptor ownership, logs and port reuse passed")
 
         with local_socket() as occupied:
             occupied.listen()
