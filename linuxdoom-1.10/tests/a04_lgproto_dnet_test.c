@@ -81,7 +81,7 @@ int main(void)
             all &= round_trip(&ms[i], step);
     CHECK(all);
 
-    printf("== full snapshot: 100 players\n");
+    printf("== full snapshot: 100 players, split feed too\n");
     memset(&m, 0, sizeof m);
     m.opcode = LGP_SNAPSHOT;
     m.session_id = 9;
@@ -92,7 +92,8 @@ int main(void)
         m.u.snap.players[i] = (lgp_player_t){ .player_id = (uint16_t)i, .flags = LGP_ALIVE,
             .life_id = 1, .x = -i * 65536, .y = i * 65536, .angle = 0x40000000u,
             .health = 100, .pose = 1, .pose_frame = 2, .ammo = 65535 };
-    CHECK(round_trip(&m, 4096));
+    for (size_t step = 1; step <= 64; step *= 4)
+        CHECK(round_trip(&m, step));
     CHECK(got.u.snap.player_count == 100 && got.u.snap.players[99].x == -99 * 65536);
 
     printf("== bytes are real DNET: libdnet's own decoder reads them\n");

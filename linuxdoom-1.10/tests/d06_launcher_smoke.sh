@@ -12,7 +12,7 @@ OUT="$DOOMDIR/linux/loadgen"
 RUNS="$REPO/artifacts/d06-smoke-$(date +%Y%m%d-%H%M%S)"
 PORT="${D06_PORT:-55993}"
 CFLAGS="-std=gnu17 -O2 -g -Wall -Wextra -Werror -pthread"
-DNET="$DOOMDIR/linux/lib/libdnet.a -lcrypto -pthread"
+DNET=("$DOOMDIR/linux/lib/libdnet.a" -lcrypto -pthread)     # arrays keep paths with spaces whole
 
 fails=0
 check() { if eval "$1"; then echo "PASS: $2"; else echo "FAIL: $2"; fails=$((fails + 1)); fi; }
@@ -46,9 +46,9 @@ make -s -C "$DOOMDIR" lib &&
 gcc $CFLAGS -o "$OUT/run-1plus99" "$DOOMDIR/tools/run_1plus99.c" &&
 gcc $CFLAGS -o "$OUT/lg_fake_client" "$DOOMDIR/tests/lg_fake_client.c" &&
 gcc $CFLAGS -o "$OUT/lg_fake_room" "$DOOMDIR/tests/lg_fake_room.c" "$DOOMDIR/n_lgproto_dnet.c" \
-    $DNET -lm &&
+    "${DNET[@]}" -lm &&
 gcc $CFLAGS -o "$OUT/doom-loadgen" "$DOOMDIR/n_loadgen.c" "$DOOMDIR/n_lgstats.c" \
-    "$DOOMDIR/n_lgbot.c" "$DOOMDIR/n_lgproto_dnet.c" $DNET -lm || { echo "FAIL: build"; exit 1; }
+    "$DOOMDIR/n_lgbot.c" "$DOOMDIR/n_lgproto_dnet.c" "${DNET[@]}" -lm || { echo "FAIL: build"; exit 1; }
 
 echo "== 1. normal run, client forks a child"
 start_room 99

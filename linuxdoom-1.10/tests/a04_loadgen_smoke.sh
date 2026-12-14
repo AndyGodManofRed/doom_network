@@ -13,8 +13,8 @@ RUNS="$REPO/artifacts/a04-smoke-$(date +%Y%m%d-%H%M%S)"
 PORT="${A04_PORT:-55992}"
 COMMIT="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 CFLAGS="-std=gnu17 -O2 -g -Wall -Wextra -Werror -pthread"
-LG_SRC="$DOOMDIR/n_loadgen.c $DOOMDIR/n_lgstats.c $DOOMDIR/n_lgbot.c $DOOMDIR/n_lgproto_dnet.c"
-DNET="$DOOMDIR/linux/lib/libdnet.a -lcrypto -pthread"
+LG_SRC=("$DOOMDIR/n_loadgen.c" "$DOOMDIR/n_lgstats.c" "$DOOMDIR/n_lgbot.c" "$DOOMDIR/n_lgproto_dnet.c")
+DNET=("$DOOMDIR/linux/lib/libdnet.a" -lcrypto -pthread)     # arrays keep paths with spaces whole
 LG="$OUT/doom-loadgen"
 
 fails=0
@@ -50,9 +50,9 @@ lg() {
 mkdir -p "$OUT" "$RUNS"
 echo "== build (commit $COMMIT)"
 make -s -C "$DOOMDIR" lib &&
-gcc $CFLAGS -DLG_COMMIT="\"$COMMIT\"" -o "$LG" $LG_SRC $DNET -lm &&
-gcc $CFLAGS -o "$OUT/lg_fake_room" "$DOOMDIR/tests/lg_fake_room.c" "$DOOMDIR/n_lgproto_dnet.c" $DNET -lm &&
-gcc -std=gnu17 -O1 -g -fsanitize=thread -pthread -o "$LG-tsan" $LG_SRC $DNET -lm ||
+gcc $CFLAGS -DLG_COMMIT="\"$COMMIT\"" -o "$LG" "${LG_SRC[@]}" "${DNET[@]}" -lm &&
+gcc $CFLAGS -o "$OUT/lg_fake_room" "$DOOMDIR/tests/lg_fake_room.c" "$DOOMDIR/n_lgproto_dnet.c" "${DNET[@]}" -lm &&
+gcc -std=gnu17 -O1 -g -fsanitize=thread -pthread -o "$LG-tsan" "${LG_SRC[@]}" "${DNET[@]}" -lm ||
     { echo "FAIL: build"; exit 1; }
 "$LG" --clients 0 > /dev/null 2>&1
 check '[ $? -eq 2 ]' "bad arguments exit 2"

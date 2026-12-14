@@ -9,13 +9,13 @@ DOOMDIR="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$DOOMDIR/linux/loadgen"
 CFLAGS="-std=gnu17 -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
 export UBSAN_OPTIONS=halt_on_error=1
-DNET="$DOOMDIR/linux/lib/libdnet.a -lcrypto -pthread"
+DNET=("$DOOMDIR/linux/lib/libdnet.a" -lcrypto -pthread)     # arrays keep paths with spaces whole
 mkdir -p "$OUT"
 rc=0
 
 make -s -C "$DOOMDIR" lib || exit 1
 gcc $CFLAGS -o "$OUT/a04_lgproto_dnet_test" "$DOOMDIR/tests/a04_lgproto_dnet_test.c" \
-    "$DOOMDIR/n_lgproto_dnet.c" $DNET && "$OUT/a04_lgproto_dnet_test" || rc=1
+    "$DOOMDIR/n_lgproto_dnet.c" "${DNET[@]}" && "$OUT/a04_lgproto_dnet_test" || rc=1
 
 gcc $CFLAGS -o "$OUT/a06_stats_unit" "$DOOMDIR/tests/a06_stats_unit.c" "$DOOMDIR/n_lgstats.c" \
     && "$OUT/a06_stats_unit" || rc=1
