@@ -221,6 +221,15 @@ int main(void)
     CHECK(mean_d < 500);
     CHECK(max_d < 500 + 400);                   /* overshoot only while turning back */
 
+    printf("== arena: respawned outside, heads back after the spawn wait\n");
+    lgb_init(&b, seed_for(0));
+    lgb_set_arena(&b, 0, 0, 500);
+    walk(&b, 3000, 0, 0, 25, 0, &max_d, &mean_d);   /* past the spawn wait: heading in */
+    snap.players[0].life_id = 2;                    /* died, respawned outside */
+    snap.players[0].angle = 0;                      /* facing away from the center */
+    run(&b, 22, 0, &first);                         /* spawn wait is 10..20 ticks */
+    CHECK(uabs32((int32_t)(b.heading - 0x80000000u)) < 0x01000000u);   /* west, to (0,0) */
+
     printf("== arena: no arena, the same fighter walks off\n");
     lgb_init(&b, seed_for(0));
     walk(&b, 2000, 0, 0, 35 * 30, 35 * 20, &max_d, &mean_d);

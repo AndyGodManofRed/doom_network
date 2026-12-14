@@ -15,6 +15,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <getopt.h>
+#include <math.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -627,6 +628,22 @@ static void usage(void)
 "transport: %s\n", LG_MAX_CLIENTS, LG_TRANSPORT);
 }
 
+/* --arena X,Y,R in map units; DOOM maps fit in -32768..32767. */
+static int parse_arena(const char *s)
+{
+    double x, y, r;
+    int n = -1;
+    if (sscanf(s, "%lf,%lf,%lf%n", &x, &y, &r, &n) != 3 || s[n] != '\0')
+        return -1;                          /* also rejects "0,0,400abc" */
+    if (!(fabs(x) <= 32767 && fabs(y) <= 32767 && r > 0 && r <= 65535))
+        return -1;                          /* NaN and inf fail these too */
+    g_opt.arena_x = x;
+    g_opt.arena_y = y;
+    g_opt.arena_r = r;
+    g_opt.arena = 1;
+    return 0;
+}
+
 static int parse_args(int argc, char **argv)
 {
     static const struct option lo[] = {
@@ -655,10 +672,8 @@ static int parse_args(int argc, char **argv)
         case 'o': g_opt.out = optarg; break;
         case 'W': g_opt.wad = optarg; break;
         case 'A':
-            if (sscanf(optarg, "%lf,%lf,%lf", &g_opt.arena_x, &g_opt.arena_y,
-                       &g_opt.arena_r) != 3 || !(g_opt.arena_r > 0))
+            if (parse_arena(optarg) < 0)
                 return -1;
-            g_opt.arena = 1;
             break;
         case 'm':
             if (strcmp(optarg, "hello") == 0) g_opt.mode = MODE_HELLO_SYNC;

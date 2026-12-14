@@ -159,6 +159,7 @@ void lgb_think(lgb_t *b, const lgp_snapshot_t *s, lgp_input_t *out)
         b->spawn_wait = rnd(b, 10, 20);
         b->heading = me->angle;
         b->stuck = 0;
+        b->was_outside = 0;             /* respawned outside: turn back after the wait */
     }
     if (b->spawn_wait > 0) {                                /* look around first */
         b->spawn_wait--;

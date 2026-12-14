@@ -140,8 +140,10 @@ rc=$?
 check '[ $rc -eq 0 ] && ! grep -q ThreadSanitizer "$D.out"' "exit 0, no data race report"
 
 echo "== 9. --arena keeps fighters in a circle"
-"$LG" --clients 1 --arena 0,0 > /dev/null 2>&1
-check '[ $? -eq 2 ]' "--arena without a radius exits 2"
+for bad in 0,0 0,0,400abc nan,0,400 40000,0,400 0,0,-5; do
+    "$LG" --clients 1 --arena "$bad" > /dev/null 2>&1
+    check '[ $? -eq 2 ]' "--arena $bad exits 2"
+done
 start_room 30
 lg 9-arena --clients 30 --duration 4 --arena 0,0,400
 check '[ $rc -eq 0 ] && [ "$(kv hits "$D")" -gt 0 ]' "exit 0, bots still hit ($(kv hits "$D"))"
