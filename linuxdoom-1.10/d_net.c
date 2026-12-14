@@ -38,6 +38,7 @@ static const char rcsid[] = "$Id: d_net.c,v 1.3 1997/02/03 22:01:47 b1 Exp $";
 #include <stdlib.h>
 #include <time.h>	// not unistd.h: its close() clashes with p_spec.h
 #include "m_argv.h"
+#include "d_main.h"	// wadfiles
 #include "m_misc.h"
 #include "p_local.h"
 #include "i_sound.h"
@@ -640,15 +641,60 @@ static int	client_fakebad;		// -fakesnap_bad N: corrupt every Nth
 static boolean	client_threadsource;
 static boolean	client_threadstarted;	// spawn positions were sent
 static unsigned	client_inputseq;
+// D02b: the thread source is the TCP connection, not the stand-in.
+static boolean	client_tcpsource;
+// Test only (-connect_inputburst N): N inputs per tic instead of one,
+// as after a stall. Only the first of each burst has the fire button
+// down, and all carry a button bit protocol v1 does not have.
+static int	client_inputburst = 1;
 
 #define CLIENT_END_TICLIMIT	0
 #define CLIENT_END_SIGNAL	1
 #define CLIENT_END_LINKDOWN	2
 #define CLIENT_END_OVERFLOW	3	// a reliable event was lost
+// D02b, TCP source only
+#define CLIENT_END_CONNECT	4
+#define CLIENT_END_HANDSHAKE	5
+#define CLIENT_END_WAD		6
+#define CLIENT_END_PROTO	7
+#define CLIENT_END_SENDQ	8
+#define CLIENT_END_SHUTDOWN	9	// the server is stopping: not a failure
+#define CLIENT_END_SERVERERR	10
 static const char*	client_endnames[] =
 {
-    "ticlimit", "signal", "link_down", "event_overflow"
+    "ticlimit", "signal", "link_down", "event_overflow",
+    "connect_failed", "handshake_failed", "wad_mismatch", "proto_error",
+    "sendq_full", "server_shutdown", "server_error"
 };
+static const char*	client_tcpstates[] =
+{
+    "connecting", "hello_sent", "joined", "lobby", "running", "leaving",
+    "closed"
+};
+
+// Exit code 0: the session ended the way it was asked to.
+static boolean D_ClientEndIsFailure (int reason)
+{
+    return reason != CLIENT_END_TICLIMIT
+	&& reason != CLIENT_END_SIGNAL
+	&& reason != CLIENT_END_SHUTDOWN;
+}
+
+// I_NETEND_* of the TCP source -> CLIENT_END_*
+static int D_ClientTcpEnd (int netend)
+{
+    switch (netend)
+    {
+      case I_NETEND_CONNECT:	return CLIENT_END_CONNECT;
+      case I_NETEND_HANDSHAKE:	return CLIENT_END_HANDSHAKE;
+      case I_NETEND_WAD:	return CLIENT_END_WAD;
+      case I_NETEND_PROTO:	return CLIENT_END_PROTO;
+      case I_NETEND_SENDQ:	return CLIENT_END_SENDQ;
+      case I_NETEND_SHUTDOWN:	return CLIENT_END_SHUTDOWN;
+      case I_NETEND_SERVERERR:	return CLIENT_END_SERVERERR;
+    }
+    return CLIENT_END_LINKDOWN;
+}
 
 
 //
@@ -1058,26 +1104,44 @@ static void D_ClientFinish (int reason)
     if (client_threadsource)
     {
 	I_NetClientGetStats (&ns);
-	printf ("d02 summary: source=thread reason=%s signal=%d"
+	printf ("d02 summary: source=%s reason=%s signal=%d"
 		" thread_started=%d thread_joined=%d"
 		" snaps_published=%lu snaps_taken=%lu snaps_overwritten=%lu"
 		" inputs_sent=%lu inputs_consumed=%lu inputs_dropped=%lu"
 		" inputs_highwater=%u events_posted=%lu events_highwater=%u"
 		" overflow=%d\n",
+		client_tcpsource ? "tcp" : "thread",
 		client_endnames[reason], I_NetClientQuitSignal (),
 		ns.started, ns.joined,
 		ns.snap_published, ns.snap_taken, ns.snap_overwritten,
 		ns.in_sent, ns.in_consumed, ns.in_dropped,
 		ns.in_highwater, ns.ev_posted, ns.ev_highwater,
 		ns.overflow);
+	if (client_tcpsource)
+	    printf ("d02 tcp: state=%s error_code=%d errno=%d decode=%d"
+		    " player_id=%d socket_closed=%d bytes_in=%lu"
+		    " tail_bytes=%lu frames_in=%lu snaps_in=%lu"
+		    " room_status=%lu combat=%lu errors_in=%lu"
+		    " inputs_wire=%lu inputs_coalesced=%lu"
+		    " inputs_prestart=%lu input_max_per_sec=%u acks=%lu"
+		    " pings=%lu pongs=%lu rtt_us=%ld would_block=%lu"
+		    " partial_writes=%lu bytes_out=%lu\n",
+		    client_tcpstates[ns.tcp_state], ns.tcp_error,
+		    ns.tcp_errno, ns.tcp_decode, ns.tcp_player,
+		    ns.tcp_closed, ns.tcp_bytes_in, ns.tcp_tail_bytes,
+		    ns.tcp_frames_in, ns.tcp_snaps_in, ns.tcp_room_status,
+		    ns.tcp_combat, ns.tcp_errors_in, ns.tcp_inputs_wire,
+		    ns.tcp_inputs_coalesced, ns.tcp_inputs_prestart,
+		    ns.tcp_input_max_per_sec, ns.tcp_acks, ns.tcp_pings,
+		    ns.tcp_pongs, ns.tcp_rtt_us, ns.tcp_would_block,
+		    ns.tcp_partial_writes, ns.tcp_bytes_out);
     }
     // stdout may be a pipe (the launcher): do not leave this buffered.
     fflush (stdout);
 
     I_ShutdownSound ();
     I_ShutdownGraphics ();
-    exit (reason == CLIENT_END_LINKDOWN
-	  || reason == CLIENT_END_OVERFLOW ? 3 : 0);
+    exit (D_ClientEndIsFailure (reason) ? 3 : 0);
 }
 
 
@@ -1097,7 +1161,7 @@ D_ClientThreadTic
 
     memset (&msg, 0, sizeof(msg));
 
-    if (!client_threadstarted)
+    if (!client_threadstarted && !client_tcpsource)
     {
 	// Stand-in only: tell the fake source where the level put the
 	// two players. A real server decides this itself.
@@ -1113,20 +1177,46 @@ D_ClientThreadTic
     }
 
     msg.kind = I_NETOUT_INPUT;
-    msg.seq = ++client_inputseq;
     msg.forwardmove = cmd->forwardmove;
     msg.sidemove = cmd->sidemove;
     msg.angleturn = cmd->angleturn;
+    // The network thread keeps BT_ATTACK only (protocol v1, bit 0).
     msg.buttons = cmd->buttons;
-    I_NetClientSend (&msg);
+    for (i=0 ; i<client_inputburst ; i++)
+    {
+	if (client_inputburst > 1)
+	    msg.buttons = BT_USE | (i == 0 ? BT_ATTACK : 0);
+	msg.seq = ++client_inputseq;
+	I_NetClientSend (&msg);
+    }
 
     while (I_NetClientGetEvent (&ev))
     {
-	if (ev.kind == I_NETEV_DOWN)
+	switch (ev.kind)
 	{
+	  case I_NETEV_DOWN:
 	    printf ("D_ClientThreadTic: network source stopped"
 		    " (code %d)\n", ev.code);
-	    D_ClientFinish (CLIENT_END_LINKDOWN);
+	    D_ClientFinish (client_tcpsource ? D_ClientTcpEnd (ev.code)
+					     : CLIENT_END_LINKDOWN);
+	    break;
+
+	  case I_NETEV_CONNECTED:
+	    printf ("D_ClientThreadTic: connected, HELLO sent\n");
+	    break;
+
+	  case I_NETEV_WELCOME:
+	    printf ("D_ClientThreadTic: WELCOME, player_id %d, READY sent\n",
+		    ev.code);
+	    break;
+
+	  case I_NETEV_READY_ACK:
+	    printf ("D_ClientThreadTic: READY_ACK, waiting for the room\n");
+	    break;
+
+	  case I_NETEV_MATCH_START:
+	    printf ("D_ClientThreadTic: MATCH_START, %d players\n", ev.code);
+	    break;
 	}
     }
 
@@ -1142,6 +1232,10 @@ D_ClientThreadTic
 
     if (!I_NetClientGetSnapshot (snap))
 	return false;
+
+    // A server snapshot carries its own z.
+    if (client_tcpsource)
+	return true;
 
     // Stand-in only: the fake thread may not read the map, so the
     // floor height is filled in here. Ids were not validated yet.
@@ -1254,6 +1348,85 @@ static void D_ClientRunTics (void)
 
 
 //
+// D_ClientStartTcp
+// D02b: checks made before the window exists, then the network thread
+// is started. Every failure here leaves with exit code 1.
+//
+static void D_ClientStartTcp (const char* host, int port)
+{
+    const char*	name = "player";
+    const char*	c;
+    int		p;
+
+    if (M_CheckParm ("-fakesnap"))
+	I_NetClientArgError ("-connect and -fakesnap are two different"
+			     " sources");
+
+    // HELLO carries the SHA-256 of the IWAD. IdentifyVersion already
+    // put its path in wadfiles[0]; anything added after it (-file,
+    // -wart, the lump of -playdemo/-timedemo) would make this client's
+    // data differ from the server's.
+    if (gamemode == indetermined || !wadfiles[0])
+	I_NetClientArgError ("-connect needs an IWAD (set DOOMWADDIR)");
+    if (wadfiles[1])
+	I_NetClientArgError ("-connect cannot be combined with -file,"
+			     " -wart or a demo lump (%s)", wadfiles[1]);
+
+    p = M_CheckParm ("-name");
+    if (p)
+    {
+	if (p >= myargc-1)
+	    I_NetClientArgError ("-name needs a value");
+	name = myargv[p+1];
+    }
+    // Protocol v1: 1 to 24 ASCII letters, digits, '_' or '-'.
+    for (c=name ; *c ; c++)
+	if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z')
+	      || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-'))
+	    break;
+    if (*c || c == name || c - name > 24)
+	I_NetClientArgError ("-name %s is not a valid name (1 to 24 of"
+			     " A-Z a-z 0-9 _ -)", name);
+
+    d_clientmode = true;
+    client_threadsource = true;
+    client_tcpsource = true;
+
+    p = M_CheckParm ("-fakesnap_tics");
+    if (p && p < myargc-1)
+	client_ticlimit = atoi (myargv[p+1]);
+
+    p = M_CheckParm ("-connect_inputburst");
+    if (p && p < myargc-1)
+	client_inputburst = atoi (myargv[p+1]);
+    if (client_inputburst < 1 || client_inputburst > 16)
+	client_inputburst = 1;
+
+    // Same start as D01: load E1M1 directly, two player objects, no
+    // monsters. More than two players is D04.
+    autostart = true;
+    nomonsters = true;
+    playeringame[0] = playeringame[1] = true;
+
+    printf ("D_ClientCheckParms: snapshot client, TCP source %s port %d,"
+	    " name %s, wad %s, tic_limit=%d\n",
+	    host, port, name, wadfiles[0], client_ticlimit);
+
+    switch (I_NetClientStartTcp (wadfiles[0], name))
+    {
+      case I_NETSTART_OK:
+	break;
+      case I_NETSTART_RESOLVE:
+	I_NetClientArgError ("-connect %s: no IPv4 address", host);
+	break;
+      default:
+	I_NetClientArgError ("D_ClientCheckParms: cannot start the"
+			     " network thread");
+    }
+}
+
+
+//
 // D_ClientCheckParms
 // Called at the end of D_CheckNetGame, before the level is loaded.
 //
@@ -1265,11 +1438,13 @@ static void D_ClientCheckParms (void)
 
     client_threadsource = M_CheckParm ("-fakesnap_thread") != 0;
 
-    // D02a checks -connect but cannot connect: TCP arrives with D02b.
+    // D02b: -connect alone is the TCP source. Together with
+    // -fakesnap_thread the stand-in runs and nothing connects.
     if (I_NetClientConnectParms (&host, &port) && !client_threadsource)
-	I_NetClientArgError ("-connect %s port %d: TCP is not implemented"
-			     " yet (D02b); add -fakesnap_thread to run the"
-			     " fake thread source", host, port);
+    {
+	D_ClientStartTcp (host, port);
+	return;
+    }
 
     if (!M_CheckParm ("-fakesnap") && !client_threadsource)
 	return;
