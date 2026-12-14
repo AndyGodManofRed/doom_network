@@ -21,6 +21,13 @@
 - B 的 A01／A02／A03／A07 在任務板為 TODO，基準上沒有正式協定標頭、共用庫或假 Server。
 - `MAXPLAYERS` 仍為 4；C04 只完成盤點。
 
+進度更新（2026-12-14，`d@4e21539`，基準 `main-dev@39ac79e`；上面五點是 12-11 的紀錄，保留不改）：
+
+- `i_net.c` 新增 D02b 的 TCP 來源（`-connect <host>`），透過 `libdnet.a` 走協定 v1；`-fakesnap_thread` 的假來源仍在。
+- `Makefile` 已由 B 加入 `-pthread` 並連結 `libdnet.a`（PR #15、PR #16 之後的 `main-dev`）；兩支既有 smoke 腳本改用預設 `make`。
+- B 的 A07 假 Server 在 PR #18（`b@5840e61`），尚未合併。
+- `MAXPLAYERS=100` 在 C 的 PR #12，尚未合併。
+
 待驗證假設：
 
 - B 的最小庫與假 Server 的交付日未知。
@@ -41,7 +48,7 @@
 | --- | --- | --- | --- | --- | --- |
 | D01 | 假快照驅動兩名玩家 | 無 | `d_net.c`、`d_net.h` | T17；T15 的圖形半邊 | 凍結前已合併（PR #4），任務檔未建立 |
 | D02 階段 a | 網路執行緒與有界佇列骨架 | D01 | `i_netq.h`、`i_net.*`、`d_net.c` | T17；D02 驗收的執行緒部分 | [D02](tasks/D02.md) |
-| D02 階段 b | 真實 TCP 與 codec 串接 | 階段 a；B 的 A03 最小庫、A07 假 Server、Makefile `-pthread` | `i_net.*`、`d_net.c` | T02 的 Client 用法、T12 正常流量 | [D02](tasks/D02.md) 的後續修訂版 |
+| D02 階段 b | 真實 TCP 與 codec 串接。進度（2026-12-14）：plan v1 已核准並實作（`d@4e21539`，本機、未推送）；本機替身驗收完成；已對 PR #18 的 A07 假 Server 實測互通；待推送、審查與導讀 | 階段 a；B 的 A03 最小庫（已合併）、A07 假 Server（PR #18，未合併）、Makefile `-pthread`（已合併） | `i_net.*`、`d_net.c`、`tests/d02_tcp_*` | T02 的 Client 用法、T12 正常流量 | [D02](tasks/D02.md) 的「D02b 修訂版」 |
 | D03 | WELCOME／READY／START、相機、INPUT、`-connect` | D02；C 的 B04 | `i_net.*`、`d_net.c` | T15、T16 | 待建立 |
 | D04 | 真快照套用、玩家增減、life_id、姿態、HUD、手槍 | D03；C 的 C08、C04 | `d_net.c`、HUD、`r_*` | T09、T16 | 待建立 |
 | D05 | 顯示上限、屍體清理、百人視角、FPS | D04；C 的 C07 | `r_*`、`i_video.c` | T10 的圖形指標 | 待建立 |
@@ -51,8 +58,8 @@
 
 | 阻塞點 | 提供者 | 影響 | 解除前 D 的做法 |
 | --- | --- | --- | --- |
-| `libdnet.a`（codec、CRC、sendq、時間）與假 Server | B（A01–A03、A07） | D02 階段 b 起 | 只做與位元組格式無關的部分，不自寫 codec |
-| Makefile 加 `-pthread`、連結 `libdnet.a` | B（A07） | D02 起 | 以 `CC=` 覆寫帶入 `-pthread`，不改 Makefile |
+| `libdnet.a`（codec、CRC、sendq、時間）與假 Server | B（A01–A03、A07） | D02 階段 b 起 | 只做與位元組格式無關的部分，不自寫 codec。2026-12-14：`libdnet.a` 已合併（`39ac79e`），這一項已解除；假 Server 在 PR #18，未合併 |
+| Makefile 加 `-pthread`、連結 `libdnet.a` | B（A07） | D02 起 | 以 `CC=` 覆寫帶入 `-pthread`，不改 Makefile。2026-12-14：已由 B 完成並合併，已解除 |
 | `d_net.h` 共審、位置 helper、`netgame` 值 | C | D01、D04 | 新介面優先放 `i_net.h` |
 | 真 Room 接線、真快照、百人出生、`MAXPLAYERS`=100 | C（B04、C08、C07、C04） | D03–D05 | 只用編號 0–3 的玩家 |
 | `n_log` | B（A03） | D07 | 暫用單行輸出，欄位名對齊 [Logging](../../11_logging.md) |
