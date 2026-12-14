@@ -31,7 +31,12 @@ CHECK_PROTO_HEADER = $(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) -I. -x c -fsyntax-on
 
 COMMON_TESTS = $(addprefix $(O)/tests/,a03_time_test a03_hash_test a03_sendq_test)
 COMMON_TEST_CFLAGS ?= -std=gnu11 -Wall -Wextra -Wpedantic -Werror
-DNET_OBJS = $(addprefix $(O)/common/,n_proto.o n_proto_body.o n_crc.o n_time.o n_hash.o n_socket.o)
+LOG_TEST = $(O)/tests/a03_log_test
+MOCK_SERVER = $(O)/tests/dnet-mock-server
+PYTHON ?= python3
+MOCK_WAD ?= ../doom1.wad
+DNET_OBJS = $(addprefix $(O)/common/,n_proto.o n_proto_body.o n_crc.o n_time.o n_hash.o n_socket.o \
+                                    n_log.o n_log_json.o n_log_sink.o)
 DNET_DEPS = $(DNET_OBJS:.o=.d)
 DNET_LIB = $(O)/lib/libdnet.a
 DNET_CFLAGS ?= -std=gnu11 -Wall -Wextra -Wpedantic
@@ -106,10 +111,10 @@ CLIENT_DEPS = $(CLIENT_OBJS:.o=.d)
 
 all:	 $(O)/linuxxdoom
 
-.PHONY: all clean lib test-proto test-common
+.PHONY: all clean lib test-proto test-common test-logger test-mock-server
 
 clean:
-	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(COMMON_TESTS)
+	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(COMMON_TESTS) $(LOG_TEST) $(MOCK_SERVER)
 	rm -f $(DNET_OBJS) $(DNET_DEPS) $(DNET_LIB) $(DNET_LIB).tmp
 
 lib: $(DNET_LIB)
@@ -120,7 +125,7 @@ $(DNET_LIB): $(DNET_OBJS) Makefile | $(O)/lib
 	mv -f $@.tmp $@
 
 $(DNET_OBJS): $(O)/common/%.o: %.c Makefile | $(O)/common
-	$(CC) $(CPPFLAGS) $(DNET_CFLAGS) -MMD -MP -c $< -o $@
+	$(CC) $(CPPFLAGS) $(DNET_CFLAGS) $(PTHREAD_FLAGS) -MMD -MP -c $< -o $@
 
 test-proto: $(PROTO_TESTS)
 	@set -e; for header in n_types.h n_proto.h; do \
@@ -158,6 +163,19 @@ $(O)/tests/a03_hash_test: tests/a03_hash_test.c $(DNET_LIB) n_hash.h Makefile | 
 $(O)/tests/a03_sendq_test: tests/a03_sendq_test.c $(DNET_LIB) n_socket.h n_proto.h Makefile | $(O)/tests
 	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG $< $(DNET_LIB) $(DNET_LIBS) \
 	    -Wl,--wrap=send,--wrap=malloc -o $@
+
+test-logger: $(LOG_TEST)
+	$(PYTHON) tests/a03_log_check.py "$(abspath $(LOG_TEST))"
+
+$(LOG_TEST): tests/a03_log_test.c $(DNET_LIB) n_log.h Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG $< $(DNET_LIB) $(DNET_LIBS) \
+	    -Wl,--wrap=fwrite,--wrap=write -o $@
+
+test-mock-server: $(MOCK_SERVER)
+	$(PYTHON) tests/a07_mock_server_smoke.py "$(abspath $(MOCK_SERVER))" "$(MOCK_WAD)"
+
+$(MOCK_SERVER): tests/dnet_mock_server.c $(DNET_LIB) n_proto.h n_types.h n_hash.h n_socket.h n_time.h Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(PROTO_TEST_CFLAGS) $< $(DNET_LIB) $(DNET_LIBS) -o $@
 
 $(O) $(O)/tests $(O)/common $(O)/lib:
 	mkdir -p $@
