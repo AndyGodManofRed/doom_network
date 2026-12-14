@@ -34,6 +34,7 @@ COMMON_TEST_CFLAGS ?= -std=gnu11 -Wall -Wextra -Wpedantic -Werror
 LOG_TEST = $(O)/tests/a03_log_test
 MOCK_SERVER = $(O)/tests/dnet-mock-server
 SERVER_CONFIG_TEST = $(O)/tests/b01_server_config_test
+SERVER_STARTUP_TEST = $(O)/tests/b01_startup_faults
 PYTHON ?= python3
 MOCK_WAD ?= ../doom1.wad
 DNET_OBJS = $(addprefix $(O)/common/,n_proto.o n_proto_body.o n_crc.o n_time.o n_hash.o n_socket.o \
@@ -42,6 +43,9 @@ DNET_DEPS = $(DNET_OBJS:.o=.d)
 DNET_LIB = $(O)/lib/libdnet.a
 DNET_CFLAGS ?= -std=gnu11 -Wall -Wextra -Wpedantic
 DNET_LIBS = -lcrypto $(PTHREAD_FLAGS)
+SERVER_OBJS = $(addprefix $(O)/server/,i_svmain.o i_server.o i_server_startup.o)
+SERVER_DEPS = $(SERVER_OBJS:.o=.d)
+SERVER = $(O)/doom-server
 
 # not too sophisticated dependency
 OBJS=				\
@@ -112,11 +116,11 @@ CLIENT_DEPS = $(CLIENT_OBJS:.o=.d)
 
 all:	 $(O)/linuxxdoom
 
-.PHONY: all clean lib test-proto test-common test-logger test-mock-server test-server-config
+.PHONY: all clean lib server test-proto test-common test-logger test-mock-server test-server-config test-server-startup
 
 clean:
 	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(COMMON_TESTS) $(LOG_TEST) $(MOCK_SERVER)
-	rm -f $(SERVER_CONFIG_TEST)
+	rm -f $(SERVER_CONFIG_TEST) $(SERVER_STARTUP_TEST) $(SERVER_OBJS) $(SERVER_DEPS) $(SERVER)
 	rm -f $(DNET_OBJS) $(DNET_DEPS) $(DNET_LIB) $(DNET_LIB).tmp
 
 lib: $(DNET_LIB)
@@ -185,7 +189,23 @@ test-server-config: $(SERVER_CONFIG_TEST)
 $(SERVER_CONFIG_TEST): tests/b01_server_config_test.c i_server.c i_server.h n_log.h $(DNET_LIB) Makefile | $(O)/tests
 	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG $(filter %.c,$^) $(DNET_LIB) $(DNET_LIBS) -o $@
 
-$(O) $(O)/tests $(O)/common $(O)/lib:
+server: $(SERVER)
+
+$(SERVER): $(SERVER_OBJS) $(DNET_LIB)
+	$(CC) $(DNET_CFLAGS) $(LDFLAGS) $(SERVER_OBJS) $(DNET_LIB) $(DNET_LIBS) -o $@
+
+$(SERVER_OBJS): $(O)/server/%.o: %.c Makefile | $(O)/server
+	$(CC) $(CPPFLAGS) $(DNET_CFLAGS) $(PTHREAD_FLAGS) -MMD -MP -c $< -o $@
+
+test-server-startup: $(SERVER) $(SERVER_STARTUP_TEST)
+	$(PYTHON) tests/b01_listener_probe.py
+	$(PYTHON) tests/b01_startup_smoke.py "$(abspath $(SERVER))" "$(abspath $(SERVER_STARTUP_TEST))" "$(MOCK_WAD)"
+
+$(SERVER_STARTUP_TEST): tests/b01_startup_faults.c $(SERVER_OBJS) $(DNET_LIB) | $(O)/tests
+	$(CC) $(CPPFLAGS) $(DNET_CFLAGS) $< $(SERVER_OBJS) $(DNET_LIB) $(DNET_LIBS) \
+	    -Wl,--wrap=socketpair,--wrap=fork,--wrap=epoll_create1,--wrap=send,--wrap=close -o $@
+
+$(O) $(O)/tests $(O)/common $(O)/lib $(O)/server:
 	mkdir -p $@
 
 $(O)/linuxxdoom:	$(CLIENT_OBJS) $(DNET_LIB)
@@ -196,7 +216,7 @@ $(O)/linuxxdoom:	$(CLIENT_OBJS) $(DNET_LIB)
 $(O)/%.o:	%.c Makefile | $(O)
 	$(CC) $(CFLAGS) $(DEFAULT_CSTD) $(PTHREAD_FLAGS) -MMD -MP -c $< -o $@
 
--include $(CLIENT_DEPS) $(DNET_DEPS)
+-include $(CLIENT_DEPS) $(DNET_DEPS) $(SERVER_DEPS)
 
 #############################################################
 #

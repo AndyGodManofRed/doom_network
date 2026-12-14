@@ -42,4 +42,7 @@ i_server_config_result_t i_server_config_parse(int argc, char *const argv[],
                                                i_server_config_t *out,
                                                i_server_config_error_t *error);
 
+/* Run the B01 scaffold on the process's main thread until it stops. */
+int i_server_run(const i_server_config_t *config);
+
 #endif
