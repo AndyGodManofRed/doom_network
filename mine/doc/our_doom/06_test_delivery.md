@@ -12,7 +12,7 @@
 | T04 | 多程序與 IPC | 6個服務PID，至少兩個Worker真正處理玩家。延遲WELCOME並先斷線或逾時後，名額回收且新generation可用。加入、PING、輸入、快照經真Room，IPC高負載時記錄tick遲到及恢復情形 | B、C |
 | T05 | 房間狀態機 | expected可設2／10／100；READY 即時 ACK；未滿不開戰，倒數離線取消 | C |
 | T06 | 100模擬玩家同步加入 | 100條獨立 TCP，同步 HELLO，100個不同 session／player；記錄實際發送窗口 | A |
-| T07 | 第101人與進行中加入 | LOBBY滿員回 ROOM_FULL；RUNNING回 MATCH_IN_PROGRESS，不影響既有玩家 | A、C |
+| T07 | 第 101 人與倒數／進行中加入 | 正常可寫時，Client 在 EOF 前解出完整 ERROR。LOBBY 滿員回 ROOM_FULL，COUNTDOWN／RUNNING 回 MATCH_IN_PROGRESS。拒絕只影響新連線，既有玩家照常 | A、C，B 驗 Worker 關線 |
 | T08 | 兩人射擊正確性 | 移動合法、牆擋子彈、射速限制、扣血、死亡、3秒安全重生與擊殺更新 | C |
 | T09 | 圖形與模擬互射 | 人能殺bot，bot能殺人，事件／快照／HUD一致；無本地第二次傷害 | C、D |
 | T10 | 1＋99持續負載 | 同房100 session，雙向資料持續，無崩潰與無界記憶體增長 | 全員 |

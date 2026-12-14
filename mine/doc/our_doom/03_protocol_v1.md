@@ -157,10 +157,10 @@ READY 只允許 JOINED／READY 狀態，重複 READY 可回 ACK；INPUT 僅在 R
 | 3 | BAD_CRC | 回 ERROR 後關閉，計數 |
 | 4 | BAD_STATE | 回 ERROR，不執行操作；持續違規可關閉 |
 | 5 | ROOM_FULL | LOBBY 已滿，回 ERROR 後關閉 |
-| 6 | MATCH_IN_PROGRESS | COUNTDOWN／RUNNING 拒絕新加入 |
-| 7 | WAD_MISMATCH | 拒絕加入並關閉 |
+| 6 | MATCH_IN_PROGRESS | 新連線在 COUNTDOWN／RUNNING 送 HELLO 時，回 ERROR 後關閉這條連線。維持既有玩家的連線及房間狀態 |
+| 7 | WAD_MISMATCH | 拒絕加入，回 ERROR 後關閉 |
 | 8 | INVALID_INPUT | 不合法數值／按鈕／sequence，拒絕 |
-| 9 | SESSION_MISMATCH | 拒絕並關閉 |
+| 9 | SESSION_MISMATCH | 拒絕該請求，回 ERROR 後關閉 |
 | 10 | RATE_LIMIT | 拒絕超額操作，持續超額則關閉 |
 | 11 | SERVER_BUSY | 有界佇列容量不足，不能先 ACK 再靜默遺失控制請求 |
 | 12 | UNKNOWN_OPCODE | 回 ERROR，不執行 |
