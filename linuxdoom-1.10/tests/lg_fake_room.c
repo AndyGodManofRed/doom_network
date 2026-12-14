@@ -1,7 +1,8 @@
 /*
  * lg_fake_room.c - TEMPORARY fake room for loadgen tests. NOT the DOOM
- * server and not DNET: it speaks the test framing of n_lgproto_test.c.
- * Remove it when libdnet.a and B's A07 mock server exist.
+ * server: no map, walls or Workers. It speaks DNET through the same
+ * n_lgproto_dnet.c as the loadgen. Remove it when B's A07 mock server
+ * or the real server can run the loadgen tests.
  *
  * Lobby -> countdown when `expected` players are READY -> running.
  * Running: 35 Hz, players move in a 2048x2048 box, pistol hitscan,

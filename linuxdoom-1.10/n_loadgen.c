@@ -8,8 +8,8 @@
  *   barrier t0      -> 35 Hz INPUT from the bot, PING every 2 s,
  *                      replies matched by input_seq, LEAVE at the end
  *
- * Messages are lgp_msg_t (n_lgproto.h). Until libdnet.a exists the
- * bytes come from n_lgproto_test.c and the peer is tests/lg_fake_room.
+ * Messages are lgp_msg_t (n_lgproto.h); n_lgproto_dnet.c turns them
+ * into DNET frames with B's libdnet.a.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -41,9 +41,7 @@
 #ifndef LG_COMMIT
 #define LG_COMMIT "unknown"
 #endif
-#ifndef LG_TRANSPORT
-#define LG_TRANSPORT "test framing (NOT DNET)"
-#endif
+#define LG_TRANSPORT "DNET v1 (libdnet.a)"
 
 #define LG_MAX_CLIENTS  256         /* above 100 on purpose: T07 needs a 101st */
 #define LG_PEND         256         /* outstanding INPUTs per session */
@@ -102,6 +100,7 @@ typedef struct {
 } sess_t;
 
 static opts_t g_opt;
+static uint8_t g_wad_sha256[32];        /* sent in HELLO; zero without --wad */
 static sess_t *g_sess;
 static lgs_thread_t *g_stats, *g_ping;
 static struct sockaddr_in g_addr;
@@ -394,7 +393,7 @@ static void do_hello(sess_t *s)
     lgp_msg_t m = { .opcode = LGP_HELLO, .request_id = s->next_req++ };
     m.u.hello.kind = 1;
     snprintf(m.u.hello.name, sizeof m.u.hello.name, "bot-%03u", s->id);
-    /* wad_sha256 stays zero until libdnet's dnet_sha256_file is available */
+    memcpy(m.u.hello.wad_sha256, g_wad_sha256, sizeof g_wad_sha256);
     s->t_send_ns = now_ns();
     if (send_msg(s, &m) < 0) {
         s->join = J_CLOSED;
@@ -596,6 +595,12 @@ static void write_env(FILE *f, int argc, char **argv, const char *started)
     fprintf(f, "cpu           %s\ncpus_online   %ld\nmemory        %s\n",
             cpu, sysconf(_SC_NPROCESSORS_ONLN), mem);
     fprintf(f, "wad           %s\n", g_opt.wad ? g_opt.wad : "(not given)");
+    if (g_opt.wad) {
+        fprintf(f, "wad_sha256    ");
+        for (int i = 0; i < 32; i++)
+            fprintf(f, "%02x", g_wad_sha256[i]);
+        fprintf(f, "\n");
+    }
     if (g_opt.arena)
         fprintf(f, "arena         %g,%g radius %g (fighters only)\n",
                 g_opt.arena_x, g_opt.arena_y, g_opt.arena_r);
@@ -690,8 +695,8 @@ static int parse_args(int argc, char **argv)
         || !g_opt.join_timeout_ms || !g_opt.start_timeout_ms
         || g_opt.warmup_s + g_opt.duration_s > 86400)
         return -1;
-    if (g_opt.wad && access(g_opt.wad, R_OK) != 0) {
-        fprintf(stderr, "loadgen: cannot read WAD %s: %s\n", g_opt.wad, strerror(errno));
+    if (g_opt.wad && lgp_wad_sha256(g_opt.wad, g_wad_sha256) < 0) {
+        fprintf(stderr, "loadgen: cannot read WAD %s\n", g_opt.wad);
         return -1;
     }
     return 0;

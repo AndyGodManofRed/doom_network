@@ -1,10 +1,9 @@
 /*
  * n_lgproto.h - loadgen view of protocol v1 messages (host order).
  *
- * Fields follow mine/doc/our_doom/03_protocol_v1.md. The loadgen and bot
- * only use these structs. The bytes on the wire come from one of:
- *   n_lgproto_test.c  TEMPORARY framing for tests/lg_fake_room.c (not DNET)
- *   n_lgproto_dnet.c  libdnet.a adapter, written when B delivers it
+ * Fields follow mine/doc/our_doom/03_protocol_v1.md. The loadgen, bot and
+ * tests/lg_fake_room.c only use these structs. n_lgproto_dnet.c turns them
+ * into DNET frames with B's libdnet.a (link: libdnet.a -lcrypto -pthread).
  */
 #ifndef N_LGPROTO_H
 #define N_LGPROTO_H
@@ -130,6 +129,9 @@ int lgp_feed(lgp_conn_t *c, const uint8_t *data, size_t n);
 
 /* Next complete message: 1 got one, 0 need more, -1 bad stream. */
 int lgp_next(lgp_conn_t *c, lgp_msg_t *out);
+
+/* SHA-256 of a WAD file for HELLO. 0 ok, -1 cannot read. */
+int lgp_wad_sha256(const char *path, uint8_t out[32]);
 
 const char *lgp_error_name(unsigned code);
 
