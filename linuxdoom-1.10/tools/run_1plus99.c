@@ -258,6 +258,69 @@ static void sum_add(mon_sum_t *m, double t, long rss, long fds, long thr, double
     }
 }
 
+/* Read every /proc/PID/stat into all[]; in_tree[i] marks the watched
+ * pid and its descendants (found by following ppid). Returns the count. */
+static int scan_tree(mon_stat_t *all, char *in_tree)
+{
+    int na = 0;
+    DIR *d = opendir("/proc");
+    struct dirent *e;
+    while (d && na < MON_ALL && (e = readdir(d)) != NULL)
+        if (e->d_name[0] >= '1' && e->d_name[0] <= '9'
+            && read_stat((pid_t)atoi(e->d_name), &all[na]) == 0)
+            na++;
+    if (d)
+        closedir(d);
+
+    for (int i = 0; i < na; i++)
+        in_tree[i] = all[i].pid == mon.root;
+    for (int changed = 1; changed; ) {  /* repeat until no new child is found */
+        changed = 0;
+        for (int i = 0; i < na; i++)
+            for (int j = 0; !in_tree[i] && j < na; j++)
+                if (in_tree[j] && all[i].ppid == all[j].pid)
+                    in_tree[i] = changed = 1;
+    }
+    return na;
+}
+
+/* Table entry for this process (pid + start time), added if new.
+ * NULL when the table is full. */
+static mon_proc_t *mon_entry(const mon_stat_t *s, int *is_new)
+{
+    *is_new = 0;
+    for (int k = 0; k < mon.n; k++)
+        if (mon.p[k].s.pid == s->pid && mon.p[k].s.start == s->start)
+            return &mon.p[k];
+    if (mon.n == MON_MAX)
+        return NULL;
+    mon_proc_t *p = &mon.p[mon.n++];
+    memset(p, 0, sizeof *p);
+    *is_new = 1;
+    ev("watch: %s pid %d (parent %d)", s->comm, (int)s->pid, (int)s->ppid);
+    return p;
+}
+
+/* A process from an earlier round that is missing now has exited.
+ * The server must outlive our run, so the first one becomes mon.lost. */
+static void mon_check_gone(const char *ph)
+{
+    for (int k = 0; k < mon.n; k++) {
+        mon_proc_t *p = &mon.p[k];
+        if (p->gone || p->round == mon.round)
+            continue;
+        p->gone = 1;
+        ev("watch: %s pid %d is gone (%s phase)", p->s.comm, (int)p->s.pid, ph);
+        if (!mon.lost) {
+            snprintf(mon.lost_buf, sizeof mon.lost_buf, "server process %s pid %d exited",
+                     p->s.comm, (int)p->s.pid);
+            mon.lost = mon.lost_buf;
+        }
+    }
+}
+
+/* One sample: a resources.csv row per process plus a total row. Runs at
+ * most every --watch-interval-ms unless force is set. */
 static void mon_sample(int force)
 {
     static mon_stat_t all[MON_ALL];
@@ -270,50 +333,20 @@ static void mon_sample(int force)
     mon.last = now;
     mon.round++;
 
-    int na = 0;
-    DIR *d = opendir("/proc");
-    struct dirent *e;
-    while (d && na < MON_ALL && (e = readdir(d)) != NULL)
-        if (e->d_name[0] >= '1' && e->d_name[0] <= '9'
-            && read_stat((pid_t)atoi(e->d_name), &all[na]) == 0)
-            na++;
-    if (d)
-        closedir(d);
-
-    /* the watched process and its descendants */
-    int changed = 1;
-    for (int i = 0; i < na; i++)
-        in_tree[i] = all[i].pid == mon.root;
-    while (changed) {
-        changed = 0;
-        for (int i = 0; i < na; i++)
-            for (int j = 0; !in_tree[i] && j < na; j++)
-                if (in_tree[j] && all[i].ppid == all[j].pid)
-                    in_tree[i] = changed = 1;
-    }
-
+    int na = scan_tree(all, in_tree);
     const char *ph = phase_name(now);
     int measure = !strcmp(ph, "measure");
     double t = (now - t_start) / 1e9;
     long tot_rss = 0, tot_fds = 0, tot_thr = 0;
     double tot_cpu = 0;
     for (int i = 0; i < na; i++) {
-        if (!in_tree[i])
-            continue;
-        mon_proc_t *p = NULL;
-        for (int k = 0; k < mon.n && !p; k++)
-            if (mon.p[k].s.pid == all[i].pid && mon.p[k].s.start == all[i].start)
-                p = &mon.p[k];
-        double cpu = -1;
-        if (p && dt > 0)
-            cpu = (all[i].cpu - p->s.cpu) / (double)sysconf(_SC_CLK_TCK) / dt * 100;
-        if (!p && mon.n < MON_MAX) {
-            p = &mon.p[mon.n++];
-            memset(p, 0, sizeof *p);
-            ev("watch: %s pid %d (parent %d)", all[i].comm, (int)all[i].pid, (int)all[i].ppid);
-        }
+        int is_new = 0;
+        mon_proc_t *p = in_tree[i] ? mon_entry(&all[i], &is_new) : NULL;
         if (!p)
-            continue;                   /* table full: still counted in no row */
+            continue;
+        /* cpu% = cpu ticks used since the last sample / elapsed time */
+        double cpu = !is_new && dt > 0
+            ? (all[i].cpu - p->s.cpu) / (double)sysconf(_SC_CLK_TCK) / dt * 100 : -1;
         p->s = all[i];
         p->s.fds = count_fds(all[i].pid);
         p->round = mon.round;
@@ -332,19 +365,7 @@ static void mon_sample(int force)
     fflush(mon.csv);
     if (measure)
         sum_add(&mon.total, t, tot_rss, tot_fds, tot_thr, dt > 0 ? tot_cpu : -1);
-
-    for (int k = 0; k < mon.n; k++) {
-        mon_proc_t *p = &mon.p[k];
-        if (p->gone || p->round == mon.round)
-            continue;
-        p->gone = 1;
-        ev("watch: %s pid %d is gone (%s phase)", p->s.comm, (int)p->s.pid, ph);
-        if (!mon.lost) {                /* the server must outlive our run */
-            snprintf(mon.lost_buf, sizeof mon.lost_buf, "server process %s pid %d exited",
-                     p->s.comm, (int)p->s.pid);
-            mon.lost = mon.lost_buf;
-        }
-    }
+    mon_check_gone(ph);
 }
 
 static void sum_print(FILE *f, const char *name, int pid, const mon_sum_t *m)
@@ -612,15 +633,20 @@ static int parse(int argc, char **argv)
     return 0;
 }
 
-int main(int argc, char **argv)
-{
-    if (parse(argc, argv) < 0) {
-        usage();
-        return 2;
-    }
-    t_start = now_ns();
+/* ------------------------------------------------------------- main steps
+ * main() runs: setup -> watch_start -> start_client -> start_bots
+ *   -> wait_match -> wait_run -> finish_run -> cleanup
+ * Each step returns NULL or a failure reason; after a failure the
+ * remaining steps are skipped and cleanup still runs.
+ */
 
-    char run_id[64], outbuf[256], lgout[4096], num[4][32];
+static char run_id[64];
+
+/* Run id, output dir, launcher.log, signal handling. */
+static int setup(void)
+{
+    static char outbuf[256];
+    char path[4096];
     time_t wall = time(NULL);
     struct tm tmv;
     localtime_r(&wall, &tmv);
@@ -632,13 +658,13 @@ int main(int argc, char **argv)
     }
     if (mkdir_p(o.out) < 0) {
         fprintf(stderr, "run-1plus99: cannot create %s: %s\n", o.out, strerror(errno));
-        return 2;
+        return -1;
     }
-    snprintf(lgout, sizeof lgout, "%s/launcher.log", o.out);
-    evlog = fopen(lgout, "we");
+    snprintf(path, sizeof path, "%s/launcher.log", o.out);
+    evlog = fopen(path, "we");
 
     if (pipe2(sigpipe_fd, O_CLOEXEC | O_NONBLOCK) < 0)
-        return 2;
+        return -1;
     struct sigaction sa = { .sa_handler = on_signal };
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
@@ -649,37 +675,45 @@ int main(int argc, char **argv)
     setenv("DNET_RUN_ID", run_id, 1);   /* inherited by both children */
     ev("run %s: %u bots + 1 client -> %s:%s, output %s",
        run_id, o.bots, o.host, o.port, o.out);
+    return 0;
+}
 
+/* Step 0 (optional): check the server pid exists and take a first sample. */
+static const char *watch_start(void)
+{
+    char path[4096];
+    mon_stat_t st;
     const char *fail = NULL;
-
-    /* 0. server watch (optional) */
-    if (mon.root) {
-        mon_stat_t st;
-        snprintf(lgout, sizeof lgout, "%s/resources.csv", o.out);
-        if (read_stat(mon.root, &st) < 0)
-            fail = "watched server pid not found";
-        else if ((mon.csv = fopen(lgout, "we")) == NULL)
-            fail = "cannot write resources.csv";
-        if (fail)
-            mon.root = 0;               /* no watch: nothing to sample or report */
-        if (mon.root) {
-            fprintf(mon.csv, "t_s,phase,pid,ppid,comm,state,rss_kb,threads,fds,cpu_pct\n");
-            ev("watching server pid %d (%s) every %u ms", (int)mon.root, st.comm, mon.interval_ms);
-            mon_sample(1);
-        }
+    if (!mon.root)
+        return NULL;
+    snprintf(path, sizeof path, "%s/resources.csv", o.out);
+    if (read_stat(mon.root, &st) < 0)
+        fail = "watched server pid not found";
+    else if ((mon.csv = fopen(path, "we")) == NULL)
+        fail = "cannot write resources.csv";
+    if (fail) {
+        mon.root = 0;                   /* no watch: nothing to sample or report */
+        return fail;
     }
+    fprintf(mon.csv, "t_s,phase,pid,ppid,comm,state,rss_kb,threads,fds,cpu_pct\n");
+    ev("watching server pid %d (%s) every %u ms", (int)mon.root, st.comm, mon.interval_ms);
+    mon_sample(1);
+    return NULL;
+}
 
-    /* 1. graphical client */
-    char *cargv[MAX_ARGS];
+/* Step 1: start the graphical client and wait for its ready line. */
+static const char *start_client(void)
+{
+    char *argv[MAX_ARGS];
     int k = 0;
-    cargv[k++] = (char *)o.client;
-    cargv[k++] = "-connect"; cargv[k++] = (char *)o.host;
-    cargv[k++] = "-port";    cargv[k++] = (char *)o.port;
+    argv[k++] = (char *)o.client;
+    argv[k++] = "-connect"; argv[k++] = (char *)o.host;
+    argv[k++] = "-port";    argv[k++] = (char *)o.port;
     for (int i = 0; i < o.nclient_args; i++)
-        cargv[k++] = (char *)o.client_args[i];
-    cargv[k] = NULL;
+        argv[k++] = (char *)o.client_args[i];
+    argv[k] = NULL;
     setenv("DISPLAY", o.display, 1);
-    if (o.wad) {
+    if (o.wad) {                        /* DOOM looks for the WAD in DOOMWADDIR */
         char dir[4096];
         snprintf(dir, sizeof dir, "%s", o.wad);
         char *slash = strrchr(dir, '/');
@@ -688,85 +722,101 @@ int main(int argc, char **argv)
             setenv("DOOMWADDIR", dir, 1);
         }
     }
-    if (!fail && spawn(&client, cargv) < 0)
-        fail = "cannot start client";
+    if (spawn(&client, argv) < 0)
+        return "cannot start client";
 
     uint64_t deadline = now_ns() + (uint64_t)(o.ready_timeout * 1e9);
-    while (!fail && !client_ready && !n_interrupts) {
-        if (client.exited) fail = "client exited before ready";
-        else if (now_ns() >= deadline) fail = "client not ready in time";
-        else pump(deadline);
+    while (!client_ready && !n_interrupts) {
+        if (client.exited) return "client exited before ready";
+        if (now_ns() >= deadline) return "client not ready in time";
+        pump(deadline);
     }
-    if (!fail && client_ready && !n_interrupts)
+    if (client_ready && !n_interrupts)
         ev("client ready");
+    return NULL;
+}
 
-    /* 2. bots */
-    if (!fail && !n_interrupts) {
-        char *largv[MAX_ARGS];
-        snprintf(lgout, sizeof lgout, "%s/loadgen", o.out);
+/* Step 2: start doom-loadgen with the bots and wait until they joined. */
+static const char *start_bots(void)
+{
+    char *argv[MAX_ARGS], out[4096], num[4][32];
+    if (!n_interrupts) {
+        int k = 0;
+        snprintf(out, sizeof out, "%s/loadgen", o.out);
         snprintf(num[0], 32, "%u", o.bots);
         snprintf(num[1], 32, "%g", o.duration);
         snprintf(num[2], 32, "%g", o.warmup);
         snprintf(num[3], 32, "%u", o.seed);
-        k = 0;
-        largv[k++] = (char *)o.loadgen;
-        largv[k++] = "--host";     largv[k++] = (char *)o.host;
-        largv[k++] = "--port";     largv[k++] = (char *)o.port;
-        largv[k++] = "--clients";  largv[k++] = num[0];
-        largv[k++] = "--duration"; largv[k++] = num[1];
-        largv[k++] = "--warmup";   largv[k++] = num[2];
-        largv[k++] = "--seed";     largv[k++] = num[3];
-        largv[k++] = "--out";      largv[k++] = lgout;
-        if (o.wad) { largv[k++] = "--wad"; largv[k++] = (char *)o.wad; }
+        argv[k++] = (char *)o.loadgen;
+        argv[k++] = "--host";     argv[k++] = (char *)o.host;
+        argv[k++] = "--port";     argv[k++] = (char *)o.port;
+        argv[k++] = "--clients";  argv[k++] = num[0];
+        argv[k++] = "--duration"; argv[k++] = num[1];
+        argv[k++] = "--warmup";   argv[k++] = num[2];
+        argv[k++] = "--seed";     argv[k++] = num[3];
+        argv[k++] = "--out";      argv[k++] = out;
+        if (o.wad) { argv[k++] = "--wad"; argv[k++] = (char *)o.wad; }
         for (int i = 0; i < o.nlg_args; i++)
-            largv[k++] = (char *)o.lg_args[i];
-        largv[k] = NULL;
-        if (spawn(&loadgen, largv) < 0)
-            fail = "cannot start loadgen";
+            argv[k++] = (char *)o.lg_args[i];
+        argv[k] = NULL;
+        if (spawn(&loadgen, argv) < 0)
+            return "cannot start loadgen";
     }
 
-    deadline = now_ns() + (uint64_t)(o.join_timeout * 1e9);
-    while (!fail && !joined_seen && !n_interrupts) {
-        if (client.exited) fail = "client exited while bots joined";
-        else if (loadgen.exited) fail = "loadgen exited before join";
-        else if (now_ns() >= deadline) fail = "bots did not join in time";
-        else pump(deadline);
+    uint64_t deadline = now_ns() + (uint64_t)(o.join_timeout * 1e9);
+    while (!joined_seen && !n_interrupts) {
+        if (client.exited) return "client exited while bots joined";
+        if (loadgen.exited) return "loadgen exited before join";
+        if (now_ns() >= deadline) return "bots did not join in time";
+        pump(deadline);
     }
-    if (!fail && joined_seen) {
-        ev("bots joined: %u/%u", joined_ok, joined_total);
-        if (joined_ok != o.bots)
-            fail = "not all bots joined";
-    }
+    if (!joined_seen)
+        return NULL;
+    ev("bots joined: %u/%u", joined_ok, joined_total);
+    return joined_ok != o.bots ? "not all bots joined" : NULL;
+}
 
-    /* 3. wait for MATCH_START, then check the room really holds 1+99 */
-    deadline = now_ns() + (uint64_t)(o.start_timeout * 1e9);
-    while (!fail && !started_seen && !n_interrupts) {
-        if (client.exited) fail = "client exited before the match";
-        else if (loadgen.exited) fail = "loadgen exited before the match";
-        else if (now_ns() >= deadline) fail = "match did not start in time";
-        else pump(deadline);
+/* Step 3: wait for MATCH_START, then check the room really holds 1+99. */
+static const char *wait_match(void)
+{
+    uint64_t deadline = now_ns() + (uint64_t)(o.start_timeout * 1e9);
+    while (!started_seen && !n_interrupts) {
+        if (client.exited) return "client exited before the match";
+        if (loadgen.exited) return "loadgen exited before the match";
+        if (now_ns() >= deadline) return "match did not start in time";
+        pump(deadline);
     }
-    if (!fail && started_seen) {
-        ev("room: joined %u ready %u expected %u; MATCH_START players %u; bots started %u/%u",
-           room_joined, room_ready, room_expected, match_players, started_ok, o.bots);
-        if (!match_seen || match_players != o.expect_players)
-            fail = "MATCH_START player count is wrong";
-        else if (room_expected != o.expect_players || room_joined != o.expect_players)
-            fail = "ROOM_STATUS player count is wrong";
-        else if (started_ok != o.bots)
-            fail = "not all bots started";
-        else
-            ev("room check ok: %u players in one match", o.expect_players);
-    }
+    if (!started_seen)
+        return NULL;
+    ev("room: joined %u ready %u expected %u; MATCH_START players %u; bots started %u/%u",
+       room_joined, room_ready, room_expected, match_players, started_ok, o.bots);
+    if (!match_seen || match_players != o.expect_players)
+        return "MATCH_START player count is wrong";
+    if (room_expected != o.expect_players || room_joined != o.expect_players)
+        return "ROOM_STATUS player count is wrong";
+    if (started_ok != o.bots)
+        return "not all bots started";
+    ev("room check ok: %u players in one match", o.expect_players);
+    return NULL;
+}
 
-    /* 4. run until the loadgen finishes */
-    deadline = now_ns() + (uint64_t)((o.warmup + o.duration + 30) * 1e9);
-    while (!fail && !n_interrupts && !loadgen.exited) {
-        if (client.exited) fail = "client exited during the run";
-        else if (mon.lost) fail = mon.lost;
-        else if (now_ns() >= deadline) fail = "loadgen did not finish in time";
-        else pump(deadline);
+/* Step 4: run until the loadgen finishes. */
+static const char *wait_run(void)
+{
+    uint64_t deadline = now_ns() + (uint64_t)((o.warmup + o.duration + 30) * 1e9);
+    while (!n_interrupts && !loadgen.exited) {
+        if (client.exited) return "client exited during the run";
+        if (mon.lost) return mon.lost;
+        if (now_ns() >= deadline) return "loadgen did not finish in time";
+        pump(deadline);
     }
+    return NULL;
+}
+
+/* After the run (also after a failure): last server sample, loadgen exit
+ * code, and the T10 summary. Keeps the first failure reason. */
+static const char *finish_run(const char *fail)
+{
     if (mon.root) {
         mon_sample(1);                  /* last look before judging the run */
         if (!fail && mon.lost)
@@ -775,14 +825,17 @@ int main(int argc, char **argv)
     if (!fail && !n_interrupts && loadgen.exited
         && !(WIFEXITED(loadgen.status) && WEXITSTATUS(loadgen.status) == 0))
         fail = "loadgen failed";
-
     if (!n_interrupts) {
         const char *why = mon_report();
         if (!fail)
             fail = why;
     }
+    return fail;
+}
 
-    /* 5. cleanup: only our own process groups */
+/* Step 5: stop only our own process groups, print the result. */
+static int cleanup(const char *fail)
+{
     if (n_interrupts)
         ev("interrupted");
     stop_child(&loadgen);
@@ -800,4 +853,23 @@ int main(int argc, char **argv)
     if (loadgen.log) fclose(loadgen.log);
     if (mon.csv) fclose(mon.csv);
     return rc;
+}
+
+int main(int argc, char **argv)
+{
+    if (parse(argc, argv) < 0) {
+        usage();
+        return 2;
+    }
+    t_start = now_ns();
+    if (setup() < 0)
+        return 2;
+
+    const char *fail = watch_start();
+    if (!fail) fail = start_client();
+    if (!fail) fail = start_bots();
+    if (!fail) fail = wait_match();
+    if (!fail) fail = wait_run();
+    fail = finish_run(fail);
+    return cleanup(fail);
 }
