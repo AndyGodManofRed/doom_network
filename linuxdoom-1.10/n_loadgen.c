@@ -267,9 +267,14 @@ static void on_snapshot(sess_t *s, const lgp_snapshot_t *sn, uint64_t now)
 
 static void on_combat(sess_t *s, const lgp_combat_t *c)
 {
-    if (c->kind == LGP_HIT && c->attacker == s->player_id) s->hits++;
-    if (c->kind == LGP_HIT && c->victim == s->player_id) lgb_on_hit(&s->bot, c->attacker);
-    if (c->kind == LGP_KILL && c->attacker == s->player_id) s->kills++;
+    /* PR #10 review: a fatal shot sends only KILL; attacker can be 65535
+     * (world damage) or the victim (self damage). kills = other players only. */
+    int hurt = c->kind == LGP_HIT || c->kind == LGP_KILL;
+    int other = c->attacker != c->victim;
+    if (hurt && other && c->attacker == s->player_id) s->hits++;
+    if (c->kind == LGP_HIT && other && c->victim == s->player_id)
+        lgb_on_hit(&s->bot, c->attacker);
+    if (c->kind == LGP_KILL && other && c->attacker == s->player_id) s->kills++;
     if (c->kind == LGP_KILL && c->victim == s->player_id) s->deaths++;
     if (c->kind == LGP_RESPAWN && c->victim == s->player_id) s->respawns++;
 }

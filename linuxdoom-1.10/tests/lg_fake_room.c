@@ -183,8 +183,7 @@ static void fire(int a)
         pl[best].respawn_at = (int)tick + 105;
         s->kills++;
         st_kills++;
-        combat(LGP_HIT, a, best, dmg);
-        combat(LGP_KILL, a, best, dmg);
+        combat(LGP_KILL, a, best, dmg);     /* fatal shot: KILL only */
     } else {
         combat(LGP_HIT, a, best, dmg);
     }

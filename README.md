@@ -80,7 +80,7 @@ main（穩定版）  ←  main-dev（整合）  ←  a / b / c / d（每人固�
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential libx11-dev libxext-dev libnsl-dev \
+sudo apt install -y build-essential libx11-dev libxext-dev libnsl-dev libssl-dev \
   x11-utils xserver-xephyr x11-apps
 ```
 
