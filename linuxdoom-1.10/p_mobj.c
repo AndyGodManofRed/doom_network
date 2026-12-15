@@ -503,7 +503,9 @@ P_SpawnMobj
     if (gameskill != sk_nightmare)
 	mobj->reactiontime = info->reactiontime;
     
-    mobj->lastlook = P_Random () % MAXPLAYERS;
+    // C04: P_LookForPlayers only cycles players 0-3 ("& 3"), so keep
+    // the original 0-3 start value; old demos then replay the same.
+    mobj->lastlook = P_Random () % 4;
     // do not set the state with P_SetMobjState,
     // because action routines can not be called yet
     st = &states[info->spawnstate];
@@ -634,12 +636,15 @@ void P_RespawnSpecials (void)
 
 
 //
-// P_SpawnPlayer
+// P_SpawnPlayerAt
 // Called when a player is spawned on the level.
 // Most of the player structure stays unchanged
 //  between levels.
+// C04: the player number is a parameter. It used to travel in
+//  spot->type (type-1), which tied player IDs to map thing types 1-4.
+//  spot only gives the position and angle.
 //
-void P_SpawnPlayer (mapthing_t* mthing)
+void P_SpawnPlayerAt (int playernum, mapthing_t* spot)
 {
     player_t*		p;
     fixed_t		x;
@@ -650,25 +655,30 @@ void P_SpawnPlayer (mapthing_t* mthing)
 
     int			i;
 
+    if (playernum < 0 || playernum >= MAXPLAYERS)
+	I_Error ("P_SpawnPlayerAt: bad player number %i", playernum);
+
     // not playing?
-    if (!playeringame[mthing->type-1])
+    if (!playeringame[playernum])
 	return;					
 		
-    p = &players[mthing->type-1];
+    p = &players[playernum];
 
     if (p->playerstate == PST_REBORN)
-	G_PlayerReborn (mthing->type-1);
+	G_PlayerReborn (playernum);
 
-    x 		= mthing->x << FRACBITS;
-    y 		= mthing->y << FRACBITS;
+    x 		= spot->x << FRACBITS;
+    y 		= spot->y << FRACBITS;
     z		= ONFLOORZ;
     mobj	= P_SpawnMobj (x,y,z, MT_PLAYER);
 
     // set color translations for player sprites
-    if (mthing->type > 1)		
-	mobj->flags |= (mthing->type-1)<<MF_TRANSSHIFT;
+    // MF_TRANSLATION has two bits, so only four colors exist (green,
+    // gray, brown, red). Every fourth player shares one; a larger
+    // number would overwrite the flag bits above MF_TRANSLATION.
+    mobj->flags |= (playernum & 3)<<MF_TRANSSHIFT;
 		
-    mobj->angle	= ANG45 * (mthing->angle/45);
+    mobj->angle	= ANG45 * (spot->angle/45);
     mobj->player = p;
     mobj->health = p->health;
 
@@ -690,13 +700,23 @@ void P_SpawnPlayer (mapthing_t* mthing)
 	for (i=0 ; i<NUMCARDS ; i++)
 	    p->cards[i] = true;
 			
-    if (mthing->type-1 == consoleplayer)
+    if (playernum == consoleplayer)
     {
 	// wake up the status bar
 	ST_Start ();
 	// wake up the heads up text
 	HU_Start ();		
     }
+}
+
+
+//
+// P_SpawnPlayer
+// Map-load path only: thing types 1-4 are the player 1-4 starts.
+//
+void P_SpawnPlayer (mapthing_t* mthing)
+{
+    P_SpawnPlayerAt (mthing->type-1, mthing);
 }
 
 

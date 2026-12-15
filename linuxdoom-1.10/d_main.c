@@ -382,12 +382,65 @@ static void D_SleepUntilNs (long long when)
 	;
 }
 
+//
+// D_HeadlessPlayerReport (task C04)
+//  One line the C04 smoke test checks after the level has loaded:
+//  in_game    players marked in the game
+//  spawned    of those, players that own a body (mo) pointing back at them
+//  bad_flags  bodies with flag bits other than MT_PLAYER's own + color
+//  bad_color  bodies whose color is not playernum & 3
+//  stacked    bodies on exactly the same x/y as a lower-numbered player
+//             (expected while C04 stacks on legal starts; C07 removes it)
+//
+static void D_HeadlessPlayerReport (void)
+{
+    int		in_game = 0, spawned = 0, bad_flags = 0;
+    int		bad_color = 0, stacked = 0;
+    int		i, j;
+    mobj_t*	mo;
+    mobj_t*	other;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	if (!playeringame[i])
+	    continue;
+	in_game++;
+
+	mo = players[i].mo;
+	if (!mo || mo->player != &players[i])
+	    continue;
+	spawned++;
+
+	if ((mo->flags & ~MF_TRANSLATION) != mobjinfo[MT_PLAYER].flags)
+	    bad_flags++;
+	if (((mo->flags & MF_TRANSLATION) >> MF_TRANSSHIFT) != (i & 3))
+	    bad_color++;
+
+	for (j=0 ; j<i ; j++)
+	{
+	    if (!playeringame[j] || !players[j].mo)
+		continue;
+	    other = players[j].mo;
+	    if (other->x == mo->x && other->y == mo->y)
+	    {
+		stacked++;
+		break;
+	    }
+	}
+    }
+
+    printf ("headless players: in_game=%d spawned=%d bad_flags=%d"
+	    " bad_color=%d stacked=%d\n",
+	    in_game, spawned, bad_flags, bad_color, stacked);
+}
+
 static void D_HeadlessLoop (void)
 {
     const long long	tic_ns = 1000000000LL / TICRATE;
     long long		start_ns, next_ns, report_ns, now, spent;
     long long		sum_ns = 0, max_ns = 0, report_max_ns = 0;
     int			limit = 0;
+    int			exit_at = 0;
     int			report_tics = 0;
     int			late_tics = 0;
     int			buf, i, p;
@@ -396,12 +449,18 @@ static void D_HeadlessLoop (void)
     if (p && p < myargc-1)
 	limit = atoi (myargv[p+1]);
 
+    // C04 test hook: leave the level at this tic to exercise intermission.
+    p = M_CheckParm ("-headless_exit_at");
+    if (p && p < myargc-1)
+	exit_at = atoi (myargv[p+1]);
+
     printf ("D_HeadlessLoop: TICRATE=%d gamestate=%d E%dM%d players:",
 	    TICRATE, gamestate, gameepisode, gamemap);
     for (i=0 ; i<MAXPLAYERS ; i++)
 	if (playeringame[i])
 	    printf (" %d", i);
     printf (" tic_limit=%d\n", limit);
+    D_HeadlessPlayerReport ();
 
     start_ns = next_ns = report_ns = D_NowNs ();
 
@@ -413,6 +472,12 @@ static void D_HeadlessLoop (void)
 	buf = (gametic/ticdup) % BACKUPTICS;
 	for (i=0 ; i<MAXPLAYERS ; i++)
 	    memset (&netcmds[i][buf], 0, sizeof(ticcmd_t));
+
+	if (exit_at > 0 && gametic == exit_at && gamestate == GS_LEVEL)
+	{
+	    printf ("headless: exit level at tic %d\n", gametic);
+	    G_ExitLevel ();
+	}
 
 	G_Ticker ();
 	gametic++;
@@ -455,12 +520,12 @@ static void D_HeadlessLoop (void)
 
     now = D_NowNs ();
     printf ("headless summary: tics=%d elapsed_s=%.3f avg_hz=%.2f"
-	    " avg_tic_ms=%.3f max_tic_ms=%.3f late=%d\n",
+	    " avg_tic_ms=%.3f max_tic_ms=%.3f late=%d gamestate=%d\n",
 	    gametic,
 	    (now - start_ns) / 1e9,
 	    gametic * 1e9 / (double)(now - start_ns),
 	    gametic ? sum_ns / 1e6 / gametic : 0.0,
-	    max_ns / 1e6, late_tics);
+	    max_ns / 1e6, late_tics, gamestate);
     fflush (stdout);
 
     // Plain exit: I_Quit would also save ~/.doomrc, which a server must not do.
@@ -1290,6 +1355,26 @@ void D_DoomMain (void)
 	G_LoadGame (file);
     }
 	
+#ifdef DOOM_HEADLESS
+    // C04 test hook: -headless_players N puts players 0..N-1 in the game
+    // before the level loads, so the spawn code sees N players.
+    p = M_CheckParm ("-headless_players");
+    if (p && p < myargc-1)
+    {
+	int	n, i;
+
+	n = atoi (myargv[p+1]);
+	if (n < 1 || n > MAXPLAYERS)
+	    I_Error ("-headless_players must be 1..%d, got %s",
+		     MAXPLAYERS, myargv[p+1]);
+	// Outside deathmatch only map starts 1-4 spawn players at level
+	// load; a fifth player would have no body.
+	if (n > 4 && !deathmatch)
+	    I_Error ("-headless_players %d needs -deathmatch", n);
+	for (i=0 ; i<MAXPLAYERS ; i++)
+	    playeringame[i] = (i < n);
+    }
+#endif
 
     if ( gameaction != ga_loadgame )
     {

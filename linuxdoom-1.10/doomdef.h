@@ -116,7 +116,10 @@ typedef enum
 
 
 // The maximum number of players, multiplayer/networking.
-#define MAXPLAYERS		4
+// C04: raised from 4 to the room size (protocol player_count <= 100).
+// Code that still has only four of something (colors, WAD patches,
+// map player starts) must not index it with a player number directly.
+#define MAXPLAYERS		100
 
 // State updates, number of tics / second.
 #define TICRATE		35
