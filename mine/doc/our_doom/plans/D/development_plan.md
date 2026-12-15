@@ -28,6 +28,12 @@
 - B 的 A07 假 Server 在 PR #18（`b@5840e61`），尚未合併。
 - `MAXPLAYERS=100` 在 C 的 PR #12，尚未合併。
 
+進度更新（2026-12-15，基準 `main-dev@dd82c3a`；上面的紀錄保留不改）：
+
+- D02b 已由 PR #19 合併；B 的 A07 假 Server（PR #18）與 B01 也已在 `main-dev`。
+- C04 已由 PR #12 合併，`doomdef.h` 的 `MAXPLAYERS` 是 100。關卡只生成 `playeringame` 的玩家，所以 D 的相機仍檢查該編號是否有角色。
+- D03 已在 `d` 實作並本機驗證（延後 READY、`client_ready` 就緒行、相機、大廳與倒數顯示），對象是 D 的替身、A07 假 Server 與 A 的啟動器加一個 bot；真 Room（B04）尚不存在。細節見 [D03](tasks/D03.md)。
+
 待驗證假設：
 
 - B 的最小庫與假 Server 的交付日未知。
@@ -40,7 +46,7 @@
 - 快照套用：`D_ApplySnapshot` 先驗證整份快照，非法則整份丟棄；再以位置 helper 更新角色，並用本地對照表把姿態轉成原有狀態。
 - 網路執行緒：`i_netq.h` 定義三個有界通道（最新快照、可靠事件、輸入）與啟停；執行緒不呼叫 DOOM／X11，錯誤經事件佇列交給主執行緒。
 - 協定耦合規則：D02／D03 不可耦合至 A 的臨時協定（`n_lgproto.h`、`n_lgproto_test.c`、`lg_fake_room`），須等 B 的正式 `libdnet.a`。
-- 啟動器契約（A 的 `tools/run_1plus99.c`）：以 `-connect <host> -port <port>` 啟動，等待輸出含 `client_ready` 的一行，結束時送 SIGTERM、3 秒後 SIGKILL。`client_ready` 的輸出時機待與 A 約定，屬 D03。
+- 啟動器契約（A 的 `tools/run_1plus99.c`）：以 `-connect <host> -port <port>` 啟動，等待輸出含 `client_ready` 的一行，結束時送 SIGTERM、3 秒後 SIGKILL。`client_ready` 的輸出時機待與 A 約定，屬 D03。2026-12-15：D03 在被接受的 READY_ACK 之後、MATCH_START 之前印出這一行，已用 A 的啟動器實測；仍待 A 確認。
 
 ## 任務順序與相依
 
@@ -49,7 +55,7 @@
 | D01 | 假快照驅動兩名玩家 | 無 | `d_net.c`、`d_net.h` | T17；T15 的圖形半邊 | 凍結前已合併（PR #4），任務檔未建立 |
 | D02 階段 a | 網路執行緒與有界佇列骨架 | D01 | `i_netq.h`、`i_net.*`、`d_net.c` | T17；D02 驗收的執行緒部分 | [D02](tasks/D02.md) |
 | D02 階段 b | 真實 TCP 與 codec 串接。進度（2026-12-14）：plan v1 已核准並實作（`d@4e21539`，本機、未推送）；本機替身驗收完成；已對 PR #18 的 A07 假 Server 實測互通；待推送、審查與導讀 | 階段 a；B 的 A03 最小庫（已合併）、A07 假 Server（PR #18，未合併）、Makefile `-pthread`（已合併） | `i_net.*`、`d_net.c`、`tests/d02_tcp_*` | T02 的 Client 用法、T12 正常流量 | [D02](tasks/D02.md) 的「D02b 修訂版」 |
-| D03 | WELCOME／READY／START、相機、INPUT、`-connect` | D02；C 的 B04 | `i_net.*`、`d_net.c` | T15、T16 | 待建立 |
+| D03 | WELCOME／READY／START、相機、INPUT、`-connect`。進度（2026-12-15）：已實作並本機 commit（基準 `main-dev@dd82c3a`，未推送）；替身、A07 假 Server 與啟動器驗證完成；真 Room、畫面 HUD 目視、審查與導讀未完成 | D02（已合併）；C 的 B04（未交付） | `i_net.*`、`d_net.c`、`tests/d02_tcp_stub.c`、`tests/d03_smoke.sh` | T15、T16（T16 的地圖摘要等 C02） | [D03](tasks/D03.md) |
 | D04 | 真快照套用、玩家增減、life_id、姿態、HUD、手槍 | D03；C 的 C08、C04 | `d_net.c`、HUD、`r_*` | T09、T16 | 待建立 |
 | D05 | 顯示上限、屍體清理、百人視角、FPS | D04；C 的 C07 | `r_*`、`i_video.c` | T10 的圖形指標 | 待建立 |
 | D07 | 圖形文件與截圖、`client_ready` 與失聯 log、與 A 啟動器對接 | A 的 D06、A06；B 的 B06、A03 logger | D 端 Logging、文件 | T19 的 D 端、T18 | 待建立 |
@@ -61,7 +67,7 @@
 | `libdnet.a`（codec、CRC、sendq、時間）與假 Server | B（A01–A03、A07） | D02 階段 b 起 | 只做與位元組格式無關的部分，不自寫 codec。2026-12-14：`libdnet.a` 已合併（`39ac79e`），這一項已解除；假 Server 在 PR #18，未合併 |
 | Makefile 加 `-pthread`、連結 `libdnet.a` | B（A07） | D02 起 | 以 `CC=` 覆寫帶入 `-pthread`，不改 Makefile。2026-12-14：已由 B 完成並合併，已解除 |
 | `d_net.h` 共審、位置 helper、`netgame` 值 | C | D01、D04 | 新介面優先放 `i_net.h` |
-| 真 Room 接線、真快照、百人出生、`MAXPLAYERS`=100 | C（B04、C08、C07、C04） | D03–D05 | 只用編號 0–3 的玩家 |
+| 真 Room 接線、真快照、百人出生、`MAXPLAYERS`=100 | C（B04、C08、C07、C04） | D03–D05 | 只用編號 0–3 的玩家。2026-12-15：C04 已合併（PR #12），`MAXPLAYERS`=100；B04、C08、C07 未交付，D03 只在編號 0、1 驗證過相機 |
 | `n_log` | B（A03） | D07 | 暫用單行輸出，欄位名對齊 [Logging](../../11_logging.md) |
 
 ## 里程碑與驗證
