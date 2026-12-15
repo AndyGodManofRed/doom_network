@@ -888,7 +888,14 @@ static void log_start(run_t *r)
     n_log_config_defaults(&cfg);
     cfg.role = "loadgen";
     cfg.output_root = g_opt.log_dir;
+    /* the writer thread inherits the mask: keep SIGINT/SIGTERM for main */
+    sigset_t block, old;
+    sigemptyset(&block);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &block, &old);
     n_log_result_t rc = n_log_init(&cfg, &g_log);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
     if (rc < 0) {
         fprintf(stderr, "loadgen: logger off (n_log_init %d)\n", (int)rc);
         g_log = NULL;
@@ -1105,7 +1112,7 @@ static void log_finish(run_t *r, const totals_t *t, const report_t *rep)
     if (!g_log)
         return;
     if (n_log_close(&g_log, 2000, &r->log) == N_LOG_TIMEOUT)
-        r->log_state = "close_timeout"; /* handle kept alive; process exits soon */
+        r->log_state = "close_timeout"; /* handle kept alive; main leaves with _exit() */
 }
 
 static uint64_t log_dropped(const run_t *r)
@@ -1279,12 +1286,19 @@ int main(int argc, char **argv)
     int io_fail = write_results(&r, &t, &rep, argc, argv) < 0;
     free_sessions();
 
-    if (io_fail) {
-        fprintf(stderr, "loadgen: failed to write some result files\n");
-        return 2;
-    }
-    if (r.interrupted)
-        return 130;
     unsigned n = g_opt.clients;
-    return r.joined == n && r.started == n && t.lost == 0 ? 0 : 1;
+    int rc = io_fail ? 2 : r.interrupted ? 130
+           : r.joined == n && r.started == n && t.lost == 0 ? 0 : 1;
+    if (io_fail)
+        fprintf(stderr, "loadgen: failed to write some result files\n");
+    /* g_log still set means n_log_close did not finish (timeout): the writer
+     * thread may be stuck in fflush() on the log file and hold that FILE's
+     * lock. exit() flushes every FILE and would wait for it. Result files are
+     * closed already, so flush stdout/stderr and leave with _exit(). */
+    if (g_log) {
+        fflush(stdout);
+        fflush(stderr);
+        _exit(rc);
+    }
+    return rc;
 }

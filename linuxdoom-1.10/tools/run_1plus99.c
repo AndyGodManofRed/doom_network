@@ -20,7 +20,9 @@
 #include <fcntl.h>
 #include <getopt.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -497,6 +499,10 @@ static void pump(uint64_t deadline)
     mon_sample(0);
 }
 
+/* Start argv in its own process group, stdin from /dev/null, stdout and
+ * stderr into a pipe. posix_spawnp() does fork+exec without running our code
+ * in the child, so the child never touches a lock copied from the logger
+ * thread; it also returns exec errors (e.g. ENOENT) here in the parent. */
 static int spawn(child_t *c, char *const argv[])
 {
     char path[4096];
@@ -505,36 +511,40 @@ static int spawn(child_t *c, char *const argv[])
     c->log = fopen(path, "we");
     if (c->log == NULL || pipe2(p, O_CLOEXEC) < 0)
         return -1;
-    pid_t pid = fork();
-    if (pid < 0)
-        return -1;
-    if (pid == 0) {
-        sigset_t none;
-        setpgid(0, 0);                  /* own group: cleanup hits only it */
-        signal(SIGINT, SIG_DFL);
-        signal(SIGTERM, SIG_DFL);
-        signal(SIGCHLD, SIG_DFL);
-        sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, NULL);
-        /* DOOM's i_sound.c writes to fd 0 with no sound device; a stdin
-         * nobody reads would block the client, so give it /dev/null */
-        int nul = open("/dev/null", O_RDONLY);
-        if (nul >= 0 && nul != STDIN_FILENO) {
-            dup2(nul, STDIN_FILENO);
-            close(nul);
-        }
-        dup2(p[1], STDOUT_FILENO);
-        dup2(p[1], STDERR_FILENO);
-        execvp(argv[0], argv);
-        /* the logger thread may hold a stdio lock at fork time: write(), no stdio */
-        static const char msg[] = "exec failed: ";
-        if (write(STDERR_FILENO, msg, sizeof msg - 1) < 0
-            || write(STDERR_FILENO, argv[0], strlen(argv[0])) < 0
-            || write(STDERR_FILENO, "\n", 1) < 0) { /* nothing more to do */ }
-        _exit(127);
-    }
-    setpgid(pid, pid);                  /* same call in parent avoids a race */
+
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    /* DOOM's i_sound.c writes to fd 0 with no sound device; a stdin
+     * nobody reads would block the client, so give it /dev/null */
+    posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, p[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&fa, p[1], STDERR_FILENO);
+
+    posix_spawnattr_t at;
+    sigset_t dfl, none;
+    sigemptyset(&dfl);                  /* our handlers back to default */
+    sigaddset(&dfl, SIGINT);
+    sigaddset(&dfl, SIGTERM);
+    sigaddset(&dfl, SIGCHLD);
+    sigemptyset(&none);
+    posix_spawnattr_init(&at);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF
+                                  | POSIX_SPAWN_SETSIGMASK);
+    posix_spawnattr_setpgroup(&at, 0);  /* own group: cleanup hits only it */
+    posix_spawnattr_setsigdefault(&at, &dfl);
+    posix_spawnattr_setsigmask(&at, &none);
+
+    pid_t pid;
+    int err = posix_spawnp(&pid, argv[0], &fa, &at, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
     close(p[1]);
+    if (err != 0) {
+        close(p[0]);
+        ev("%s: cannot start %s: %s", c->name, argv[0], strerror(err));
+        lg(N_LOG_ERROR, "child_start_failed", c->name, strerror(err), NULL, 0);
+        return -1;
+    }
     fcntl(p[0], F_SETFL, O_NONBLOCK);
     c->pid = pid;
     c->fd = p[0];
@@ -731,15 +741,23 @@ static int setup(void)
     ev("run %s: %u bots + 1 client -> %s:%s, output %s",
        run_id, o.bots, o.host, o.port, o.out);
 
-    /* The logger starts a writer thread; later fork()s only exec (see spawn).
-     * Console output off: ev() already prints every step. */
+    /* Console output off: ev() already prints every step. The writer thread
+     * inherits the signal mask, so block our signals while it starts: only
+     * the main thread then runs on_signal(). */
     n_log_config_t cfg;
     n_log_config_defaults(&cfg);
     cfg.role = "launcher";
     cfg.run_id = run_id;
     cfg.output_root = o.log_dir;
     cfg.console_level = N_LOG_OFF;
+    sigset_t block, old;
+    sigemptyset(&block);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGTERM);
+    sigaddset(&block, SIGCHLD);
+    pthread_sigmask(SIG_BLOCK, &block, &old);
     n_log_result_t rc = n_log_init(&cfg, &g_log);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
     if (rc < 0) {
         ev("logger off (n_log_init %d)", (int)rc);
         g_log = NULL;
@@ -945,6 +963,15 @@ static int cleanup(const char *fail)
     if (client.log) fclose(client.log);
     if (loadgen.log) fclose(loadgen.log);
     if (mon.csv) fclose(mon.csv);
+    /* g_log still set means n_log_close did not finish (timeout): the logger
+     * thread may be stuck in fflush() on its file and hold that FILE's lock.
+     * exit() flushes every FILE and would wait for it. Our files are closed
+     * above, so flush stdout/stderr and leave with _exit(). */
+    if (g_log) {
+        fflush(stdout);
+        fflush(stderr);
+        _exit(rc);
+    }
     return rc;
 }
 

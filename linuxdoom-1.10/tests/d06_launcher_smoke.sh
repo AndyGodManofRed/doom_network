@@ -13,6 +13,7 @@ RUNS="$REPO/artifacts/d06-smoke-$(date +%Y%m%d-%H%M%S)"
 PORT="${D06_PORT:-55993}"
 CFLAGS="-std=gnu17 -O2 -g -Wall -Wextra -Werror -pthread"
 DNET=("$DOOMDIR/linux/lib/libdnet.a" -lcrypto -pthread)     # arrays keep paths with spaces whole
+SLOW_SO="$(mktemp -d /tmp/a-slow-flush.XXXXXX)/a_slow_flush.so"  # LD_PRELOAD splits paths on spaces
 unset DNET_RUN_ID          # each run makes its own id unless a scenario sets one
 
 fails=0
@@ -37,7 +38,7 @@ start_room() {
     ROOM=$!
     sleep 0.3
 }
-trap '[ -n "$ROOM" ] && kill "$ROOM" 2>/dev/null' EXIT
+trap '[ -n "$ROOM" ] && kill "$ROOM" 2>/dev/null; rm -rf "${SLOW_SO%/*}"' EXIT
 
 # run NAME [launcher args...]: output dir is $RUNS/NAME, exit code in $rc
 run() {
@@ -57,7 +58,9 @@ gcc $CFLAGS -o "$OUT/lg_fake_client" "$DOOMDIR/tests/lg_fake_client.c" &&
 gcc $CFLAGS -o "$OUT/lg_fake_room" "$DOOMDIR/tests/lg_fake_room.c" "$DOOMDIR/n_lgproto_dnet.c" \
     "${DNET[@]}" -lm &&
 gcc $CFLAGS -o "$OUT/doom-loadgen" "$DOOMDIR/n_loadgen.c" "$DOOMDIR/n_lgstats.c" \
-    "$DOOMDIR/n_lgbot.c" "$DOOMDIR/n_lgproto_dnet.c" "${DNET[@]}" -lm || { echo "FAIL: build"; exit 1; }
+    "$DOOMDIR/n_lgbot.c" "$DOOMDIR/n_lgproto_dnet.c" "${DNET[@]}" -lm &&
+gcc $CFLAGS -shared -fPIC -o "$SLOW_SO" "$DOOMDIR/tests/a_slow_flush.c" -ldl ||
+    { echo "FAIL: build"; exit 1; }
 
 echo "== 1. normal run, client forks a child"
 start_room 99
@@ -123,8 +126,10 @@ D="$RUNS/7-bad-path"
 "$OUT/run-1plus99" --log-dir "$LOGS" --client "$OUT/lg_fake_client" --loadgen /nonexistent/doom-loadgen \
     --port "$PORT" --duration 2 --out "$D" > "$D.out" 2>&1
 rc=$?
-check '[ $rc -eq 1 ] && grep -q "exit 127" "$D/launcher.log"' "exit 1, exec failure reported"
-check 'grep -q "exec failed: /nonexistent/doom-loadgen" "$D/loadgen.log"' "child wrote why exec failed"
+check '[ $rc -eq 1 ] && grep -q "cannot start /nonexistent/doom-loadgen: No such file" "$D/launcher.log"' \
+    "exit 1, posix_spawnp error reported by the launcher"
+check 'logsum "$(ls "$(logdir "$D")"/launcher-*.log)" && [ "$(lrs child_start_failed loadgen)" = 1 ]' \
+    "launcher log: child_start_failed loadgen"
 check 'logsum "$(ls "$(logdir "$D")"/launcher-*.log)" && [ "$(lrs launcher_result failed)" = 1 ]' \
     "launcher log: result failed"
 
@@ -192,6 +197,36 @@ check 'ls "$LOGS"/d06-shared/logs/launcher-*.log "$LOGS"/d06-shared/logs/loadgen
 DNET_RUN_ID=bad/id run 12-bad-run-id --duration 2
 check '[ $rc -eq 2 ] && grep -q "DNET_RUN_ID must be" "$D.out"' "exit 2, run id with / refused"
 check '[ ! -e "$D" ]' "nothing started, no output dir"
+# others_block PID MASK: every thread of PID except the main one has all
+# signals of MASK blocked (SigBlk in /proc; bit n-1 is signal n)
+others_block() {
+    local t m n=0
+    for t in /proc/$1/task/*; do
+        [ "${t##*/}" = "$1" ] && continue
+        m=$(awk '$1 == "SigBlk:" { print $2 }' "$t/status") || return 1
+        (( (0x$m & $2) == $2 )) || return 1
+        n=$((n + 1))
+    done
+    [ $n -gt 0 ]
+}
+echo "== 13. launcher log file stalls at close (slow disk): exit soon after the 2 s close timeout"
+start_room 99
+t0=$(date +%s%N)
+LD_PRELOAD="$SLOW_SO" SLOW_ON=launcher_result SLOW_SEC=10 run 13-slow-log --duration 2
+ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+check '[ $rc -eq 0 ] && grep -q "slow_flush: stall start" "$D.out"' "exit 0, log flush stalled at close"
+check 'grep -q "logger: .*close timed out" "$D/launcher.log"' "close timeout recorded in launcher.log"
+check '! grep -q "slow_flush: stall end" "$D.out" && [ $ms -lt 9000 ]' "left before the 10 s stall ended (${ms} ms)"
+echo "== 14. only the main thread takes INT/TERM/CHLD (logger thread blocks them)"
+start_room 99
+D="$RUNS/14-sigmask"
+"$OUT/run-1plus99" --log-dir "$LOGS" --client "$OUT/lg_fake_client" --loadgen "$OUT/doom-loadgen" \
+    --port "$PORT" --warmup 0 --expect-players 99 --start-timeout 5 --duration 3 --out "$D" > "$D.out" 2>&1 &
+L=$!
+sleep 1
+check 'others_block $L 0x14002' "launcher logger thread blocks SIGINT, SIGTERM, SIGCHLD"
+wait $L; rc=$?
+check '[ $rc -eq 0 ]' "exit 0"
 echo
 echo "evidence directory: $RUNS"
 [ "$fails" -eq 0 ] && echo "D06 launcher smoke: ALL PASS" || { echo "D06 launcher smoke: $fails FAILED"; exit 1; }

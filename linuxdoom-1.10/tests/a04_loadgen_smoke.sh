@@ -15,6 +15,7 @@ COMMIT="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 CFLAGS="-std=gnu17 -O2 -g -Wall -Wextra -Werror -pthread"
 LG_SRC=("$DOOMDIR/n_loadgen.c" "$DOOMDIR/n_lgstats.c" "$DOOMDIR/n_lgbot.c" "$DOOMDIR/n_lgproto_dnet.c")
 DNET=("$DOOMDIR/linux/lib/libdnet.a" -lcrypto -pthread)     # arrays keep paths with spaces whole
+SLOW_SO="$(mktemp -d /tmp/a-slow-flush.XXXXXX)/a_slow_flush.so"  # LD_PRELOAD splits paths on spaces
 LG="$OUT/doom-loadgen"
 
 fails=0
@@ -37,7 +38,7 @@ stop_room() {
         ROOM=""
     fi
 }
-trap stop_room EXIT
+trap 'stop_room; rm -rf "${SLOW_SO%/*}"' EXIT
 # start_room EXPECTED [extra args]: fresh lobby for each scenario
 start_room() {
     stop_room
@@ -60,7 +61,8 @@ echo "== build (commit $COMMIT)"
 make -s -C "$DOOMDIR" lib &&
 gcc $CFLAGS -DLG_COMMIT="\"$COMMIT\"" -o "$LG" "${LG_SRC[@]}" "${DNET[@]}" -lm &&
 gcc $CFLAGS -o "$OUT/lg_fake_room" "$DOOMDIR/tests/lg_fake_room.c" "$DOOMDIR/n_lgproto_dnet.c" "${DNET[@]}" -lm &&
-gcc -std=gnu17 -O1 -g -fsanitize=thread -pthread -o "$LG-tsan" "${LG_SRC[@]}" "${DNET[@]}" -lm ||
+gcc -std=gnu17 -O1 -g -fsanitize=thread -pthread -o "$LG-tsan" "${LG_SRC[@]}" "${DNET[@]}" -lm &&
+gcc $CFLAGS -shared -fPIC -o "$SLOW_SO" "$DOOMDIR/tests/a_slow_flush.c" -ldl ||
     { echo "FAIL: build"; exit 1; }
 "$LG" --clients 0 > /dev/null 2>&1
 check '[ $? -eq 2 ]' "bad arguments exit 2"
@@ -175,6 +177,38 @@ start_room 30
 lg 9-arena --clients 30 --duration 4 --arena 0,0,400
 check '[ $rc -eq 0 ] && [ "$(kv hits "$D")" -gt 0 ]' "exit 0, bots still hit ($(kv hits "$D"))"
 check 'grep -q "^arena  *0,0 radius 400" "$D/env.txt"' "arena recorded in env.txt"
+
+# others_block PID MASK: every thread of PID except the main one has all
+# signals of MASK blocked (SigBlk in /proc; bit n-1 is signal n)
+others_block() {
+    local t m n=0
+    for t in /proc/$1/task/*; do
+        [ "${t##*/}" = "$1" ] && continue
+        m=$(awk '$1 == "SigBlk:" { print $2 }' "$t/status") || return 1
+        (( (0x$m & $2) == $2 )) || return 1
+        n=$((n + 1))
+    done
+    [ $n -gt 0 ]
+}
+echo "== 10. log file stalls at close (slow disk): exit soon after the 2 s close timeout"
+start_room 5
+t0=$(date +%s%N)
+LD_PRELOAD="$SLOW_SO" SLOW_ON=loadgen_summary SLOW_SEC=10 lg 10-slow-log --clients 5 --duration 2
+ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+check '[ $rc -eq 0 ] && grep -q "slow_flush: stall start" "$D.out"' "exit 0, log flush stalled at close"
+check '[ "$(kv log_state "$D")" = close_timeout ] && [ -s "$D/summary.txt" ]' "close_timeout recorded, summary written"
+check '! grep -q "slow_flush: stall end" "$D.out" && [ $ms -lt 9000 ]' "left before the 10 s stall ended (${ms} ms)"
+
+echo "== 11. only the main thread takes SIGINT/SIGTERM (logger and bot threads block them)"
+start_room 10
+D="$RUNS/11-sigmask"
+DNET_RUN_ID=a04-11-sigmask "$LG" --port "$PORT" --clients 10 --warmup 0 --duration 2 --out "$D" \
+    --log-dir "$LOGS" > "$D.out" 2>&1 &
+L=$!
+sleep 1
+check 'others_block $L 0x4002' "logger and bot threads block SIGINT and SIGTERM"
+wait $L; rc=$?
+check '[ $rc -eq 0 ]' "exit 0"
 
 stop_room
 echo
