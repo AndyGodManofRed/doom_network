@@ -450,6 +450,7 @@ static void* I_NetFakeThread (void* arg)
 
     ev.kind = I_NETEV_UP;
     ev.code = 0;
+    ev.arg = 0;
     I_NetQPostEvent (l, &ev);
 
     if (netfake_fault == I_NETFAKE_FLOOD)
@@ -590,12 +591,23 @@ typedef struct
     i_netout_t		input;		// newest unsent input
     boolean		fire;		// union of BT_ATTACK over merged inputs
     int			err_open;	// ERROR code no reply has followed yet
+    boolean		ready_sent;	// D03: READY is on its way or acked
+    uint64_t		welcome_at;
 
     // Counters; the main thread reads them after the join.
     i_netstats_t	st;
 } nettcp_t;
 
 static nettcp_t		nettcp;
+
+// D03. Set by the main thread once the window is shown and the level
+// loaded; READY waits for it.
+static atomic_int	nettcp_levelready;
+// D03. The newest ROOM_STATUS: written by the network thread, taken by
+// the main thread, newest wins.
+static pthread_mutex_t	netroom_lock = PTHREAD_MUTEX_INITIALIZER;
+static i_netroom_t	netroom;
+static boolean		netroom_fresh;
 static boolean		nettcp_used;		// main thread only
 static int		connect_sndbuf;		// -connect_sndbuf, test only
 static int		connect_sendq;		// -connect_sendq, test only
@@ -607,14 +619,25 @@ static void I_NetTcpEnd (nettcp_t* t, int why)
 	t->end = why;
 }
 
-static void I_NetTcpEvent (i_netlink_t* l, int kind, int code)
+static void
+I_NetTcpEventArg
+( i_netlink_t*	l,
+  int		kind,
+  int		code,
+  unsigned	arg )
 {
     i_netevent_t	ev;
 
     ev.kind = kind;
     ev.code = code;
+    ev.arg = arg;
     // A refused event sets the sticky overflow flag in i_netq.h.
     I_NetQPostEvent (l, &ev);
+}
+
+static void I_NetTcpEvent (i_netlink_t* l, int kind, int code)
+{
+    I_NetTcpEventArg (l, kind, code, 0);
 }
 
 static boolean I_NetTcpClock (nettcp_t* t)
@@ -841,13 +864,13 @@ static void I_NetTcpWelcome (nettcp_t* t, i_netlink_t* l)
     t->session = t->frame->header.session_id;
     t->st.tcp_player = w->player_id;
     t->state = NETTCP_ST_JOINED;
-    I_NetTcpEvent (l, I_NETEV_WELCOME, w->player_id);
+    t->welcome_at = t->now;
+    I_NetTcpEventArg (l, I_NETEV_WELCOME, w->player_id, t->session);
 
-    // READY at once. Waiting for the window and client_ready is D03.
-    memset (t->tx, 0, sizeof(*t->tx));
-    t->ready_req = I_NetTcpNextReq (t);
-    I_NetTcpQueue (t, DNET_OP_READY, t->ready_req);
-    t->deadline = I_NetTcpAfter (t, NETTCP_REPLY_MS);
+    // D03: no READY yet, see I_NetTcpSendReady. Joined without READY
+    // has no time limit of its own; the PING schedule below keeps the
+    // server from dropping an idle connection.
+    t->deadline = 0;
     t->next_ping = I_NetTcpAfter (t, NETTCP_PING_MS);
     t->pong_deadline = I_NetTcpAfter (t, NETTCP_PONG_LOST_MS);
 }
@@ -882,6 +905,40 @@ static void I_NetTcpReplied (nettcp_t* t)
 {
     if (t->frame->header.request_id)
 	t->err_open = 0;
+}
+
+// D03: READY goes out once the main thread has a window and a level,
+// so that a player who counts as ready can really see the match start.
+// The two second limit for READY_ACK starts here, not at WELCOME.
+static void I_NetTcpSendReady (nettcp_t* t)
+{
+    if (t->state != NETTCP_ST_JOINED || t->ready_sent
+	|| !atomic_load (&nettcp_levelready))
+	return;
+
+    memset (t->tx, 0, sizeof(*t->tx));
+    t->ready_req = I_NetTcpNextReq (t);
+    if (!I_NetTcpQueue (t, DNET_OP_READY, t->ready_req))
+	return;
+    t->ready_sent = true;
+    t->st.tcp_ready_sent = 1;
+    t->st.tcp_ready_wait_ms = (long)((t->now - t->welcome_at)/1000000);
+    t->deadline = I_NetTcpAfter (t, NETTCP_REPLY_MS);
+}
+
+static void I_NetTcpRoom (nettcp_t* t)
+{
+    const dnet_room_status_t*	r = &t->rx->body.room_status;
+
+    t->st.tcp_room_status++;
+    pthread_mutex_lock (&netroom_lock);
+    netroom.phase = r->phase;
+    netroom.joined = r->joined;
+    netroom.ready = r->ready;
+    netroom.expected = r->expected;
+    netroom.countdown_ms = r->countdown_ms;
+    netroom_fresh = true;
+    pthread_mutex_unlock (&netroom_lock);
 }
 
 // One complete frame is in t->frame.
@@ -938,7 +995,8 @@ static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
     switch (op)
     {
       case DNET_OP_READY_ACK:
-	if (t->state == NETTCP_ST_JOINED && h->request_id == t->ready_req)
+	if (t->state == NETTCP_ST_JOINED && t->ready_sent
+	    && h->request_id == t->ready_req)
 	{
 	    t->state = NETTCP_ST_LOBBY;
 	    t->deadline = 0;	// waiting for the room is not a timeout
@@ -948,7 +1006,7 @@ static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
 	break;
 
       case DNET_OP_ROOM_STATUS:
-	t->st.tcp_room_status++;
+	I_NetTcpRoom (t);
 	break;
 
       case DNET_OP_MATCH_START:
@@ -1213,6 +1271,7 @@ static void* I_NetTcpThread (void* arg)
     t->fd = -1;
     t->st.tcp_player = -1;
     t->st.tcp_rtt_us = -1;
+    t->st.tcp_ready_wait_ms = -1;
 
     if (!I_NetTcpClock (t))
 	goto done;
@@ -1283,6 +1342,7 @@ static void* I_NetTcpThread (void* arg)
 	    break;
 
 	I_NetTcpTakeInputs (t, l);
+	I_NetTcpSendReady (t);
 
 	if (t->state == NETTCP_ST_RUNNING)
 	    I_NetTcpSendInput (t);
@@ -1297,6 +1357,8 @@ static void* I_NetTcpThread (void* arg)
 	    else if (dnet_deadline_expired (t->now, t->next_ping))
 	    {
 		I_NetTcpSendPing (t);
+		if (!t->ready_sent)
+		    t->st.tcp_pings_joined++;
 		t->next_ping = I_NetTcpAfter (t, NETTCP_PING_MS);
 	    }
 	}
@@ -1442,6 +1504,26 @@ boolean I_NetClientGetSnapshot (d_snapshot_t* out)
 boolean I_NetClientGetEvent (i_netevent_t* out)
 {
     return netlink_ready && I_NetQGetEvent (&netlink, out);
+}
+
+void I_NetClientLevelReady (void)
+{
+    if (!netlink_ready || atomic_exchange (&nettcp_levelready, 1))
+	return;
+    I_NetQWake (&netlink);	// the thread may be asleep in poll
+}
+
+boolean I_NetClientGetRoom (i_netroom_t* out)
+{
+    boolean	fresh;
+
+    pthread_mutex_lock (&netroom_lock);
+    fresh = netroom_fresh;
+    if (fresh)
+	*out = netroom;
+    netroom_fresh = false;
+    pthread_mutex_unlock (&netroom_lock);
+    return fresh;
 }
 
 void I_NetClientSend (const i_netout_t* msg)

@@ -35,18 +35,22 @@ enum {
     SC_NORMAL, SC_WAD_MISMATCH, SC_IN_PROGRESS, SC_NO_WELCOME,
     SC_DISCONNECT, SC_ERROR_CLOSE, SC_BAD_CRC, SC_HALF_FRAME,
     SC_SLOW_READ, SC_STALL, SC_NO_PONG, SC_SHUTDOWN, SC_BAD_SESSION,
-    SC_ERROR_RECOVER
+    SC_ERROR_RECOVER,
+    /* D03 */
+    SC_LOBBY, SC_COUNTDOWN, SC_COUNTDOWN_CANCEL, SC_NO_READY_ACK
 };
 static const char *sc_names[] = {
     "normal", "wad-mismatch", "match-in-progress", "no-welcome",
     "disconnect-after-start", "error-then-close", "bad-crc", "half-frame",
     "slow-read", "stall", "no-pong", "shutdown", "bad-session",
-    "error-then-recover"
+    "error-then-recover",
+    "lobby", "countdown", "countdown-cancel", "no-ready-ack"
 };
 #define SC_COUNT ((int)(sizeof sc_names / sizeof sc_names[0]))
 
 #define SESSION 0x00d02b01u
-#define PLAYER_ID 0
+static int player_id; /* --player-id, the slot WELCOME hands out */
+#define PLAYER_ID player_id
 /* E1M1 player 1 start; the floor there is at height 0. */
 #define START_X (1056 * 65536)
 #define START_Y (-3616 * 65536)
@@ -63,7 +67,35 @@ static struct {
     int inputs, seq_ok, session_ok, fire_inputs, bad_buttons;
     int max_per_sec, rate_errors, pings, decode_errors, frames;
     uint32_t last_seq;
+    /* D03 */
+    int pings_before_ready, inputs_before_start, script_sent;
 } st;
+static uint64_t welcome_at, ready_at, peer_closed_at;
+static int match_started;
+
+/* D03: what a real room sends between READY and MATCH_START. Times are
+ * milliseconds after READY. countdown_ms is what the room would report;
+ * 4500 after 5000 checks that the client rounds up and prints nothing
+ * new. In the second script somebody leaves at 6.0 s: the room goes back
+ * to the lobby, the first deadline (8.5 s) passes without MATCH_START,
+ * and a second countdown runs to the end. Nothing is sent in the first
+ * three seconds: the client's opening screen wipe stops its tics for
+ * about one, and of two messages that arrive meanwhile it shows the
+ * newer one only. */
+typedef struct { int ms, phase, joined, ready; unsigned cd; int start; } step_t;
+static const step_t script_countdown[] = {
+    { 3200, 0, 2, 2, 0, 0 }, { 3500, 1, 2, 2, 5000, 0 }, { 4000, 1, 2, 2, 4500, 0 },
+    { 4500, 1, 2, 2, 4000, 0 }, { 5500, 1, 2, 2, 3000, 0 }, { 6500, 1, 2, 2, 2000, 0 },
+    { 7500, 1, 2, 2, 1000, 0 }, { 8500, 0, 0, 0, 0, 1 }, { -1, 0, 0, 0, 0, 0 }
+};
+static const step_t script_cancel[] = {
+    { 3200, 0, 2, 2, 0, 0 }, { 3500, 1, 2, 2, 5000, 0 }, { 4500, 1, 2, 2, 4000, 0 },
+    { 5500, 1, 2, 2, 3000, 0 }, { 6000, 0, 1, 1, 0, 0 }, { 11000, 0, 2, 2, 0, 0 },
+    { 11500, 1, 2, 2, 5000, 0 }, { 12500, 1, 2, 2, 4000, 0 }, { 13500, 1, 2, 2, 3000, 0 },
+    { 14500, 1, 2, 2, 2000, 0 }, { 15500, 1, 2, 2, 1000, 0 }, { 16500, 0, 0, 0, 0, 1 },
+    { -1, 0, 0, 0, 0, 0 }
+};
+static const step_t *script;
 
 static dnet_frame_t frame;
 static dnet_message_t rx, tx;
@@ -165,7 +197,7 @@ static int send_snapshot(int corrupt, size_t cut)
     r->ammo = DNET_AMMO_UNLIMITED;
     r->weapon_pose = self_fire ? DNET_WEAPON_FIRE : DNET_WEAPON_IDLE;
     r = &s->players[1];
-    r->player_id = 1;
+    r->player_id = PLAYER_ID == 1 ? 0 : 1; /* the other one */
     r->flags = DNET_PLAYER_ALIVE;
     r->life_id = 1;
     r->x = START_X + 96 * 65536;
@@ -256,12 +288,31 @@ static void on_frame(void)
         tx.body.welcome.episode = 1;
         tx.body.welcome.map = 1;
         send_msg(DNET_OP_WELCOME, h->request_id, SESSION, 0, 0);
+        welcome_at = now;
         break;
 
     case DNET_OP_READY:
         st.ready++;
+        ready_at = now;
+        printf("stub: READY %llu ms after WELCOME, %d PING before it\n",
+               (unsigned long long)((now - welcome_at) / 1000000), st.pings);
+        if (scenario == SC_NO_READY_ACK)
+            break;
         memset(&tx, 0, sizeof tx);
         send_msg(DNET_OP_READY_ACK, h->request_id, SESSION, 0, 0);
+        if (scenario == SC_LOBBY || scenario == SC_COUNTDOWN
+            || scenario == SC_COUNTDOWN_CANCEL) {
+            /* Alone in a room for two; what follows is in the script. */
+            memset(&tx, 0, sizeof tx);
+            tx.body.room_status.phase = DNET_PHASE_LOBBY;
+            tx.body.room_status.joined = 1;
+            tx.body.room_status.ready = 1;
+            tx.body.room_status.expected = 2;
+            send_msg(DNET_OP_ROOM_STATUS, 0, SESSION, 0, 0);
+            script = scenario == SC_COUNTDOWN ? script_countdown
+                   : scenario == SC_COUNTDOWN_CANCEL ? script_cancel : NULL;
+            break;
+        }
         memset(&tx, 0, sizeof tx);
         tx.body.room_status.phase = DNET_PHASE_COUNTDOWN;
         tx.body.room_status.joined = 2;
@@ -274,6 +325,8 @@ static void on_frame(void)
 
     case DNET_OP_INPUT:
         st.inputs++;
+        if (!match_started)
+            st.inputs_before_start++;
         if (st.inputs > 1 && rx.body.input.input_seq <= st.last_seq)
             st.seq_ok = 0;
         st.last_seq = rx.body.input.input_seq;
@@ -294,6 +347,8 @@ static void on_frame(void)
 
     case DNET_OP_PING:
         st.pings++;
+        if (!st.ready)
+            st.pings_before_ready++;
         if (scenario == SC_NO_PONG)
             break;
         tx = rx; /* PONG returns the client's timestamp unchanged */
@@ -332,6 +387,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--pause-ms") && i + 1 < argc) pause_ms = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max-ms") && i + 1 < argc) max_ms = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--dribble")) dribble = 1;
+        else if (!strcmp(argv[i], "--player-id") && i + 1 < argc) player_id = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) {
             int k;
             scenario = -1;
@@ -402,7 +458,7 @@ int main(int argc, char **argv)
                 ssize_t n = recv(fd, buf, sizeof buf, 0);
                 size_t off = 0, used;
                 dnet_result_t r;
-                if (n == 0) { st.peer_closed = 1; done = 1; break; }
+                if (n == 0) { st.peer_closed = 1; peer_closed_at = now; done = 1; break; }
                 if (n < 0) {
                     if (errno == EINTR) continue;
                     if (errno != EAGAIN && errno != EWOULDBLOCK) { st.peer_closed = 1; done = 1; }
@@ -426,6 +482,25 @@ int main(int argc, char **argv)
         if (done)
             break;
 
+        /* D03: the next step of the lobby script, if its time has come. */
+        if (script && ready_at && script[st.script_sent].ms >= 0
+            && (now - ready_at) / 1000000 >= (uint64_t)script[st.script_sent].ms) {
+            const step_t *s = &script[st.script_sent++];
+            if (s->start) {
+                start_at = now;
+            } else {
+                memset(&tx, 0, sizeof tx);
+                tx.body.room_status.phase = (uint16_t)s->phase;
+                tx.body.room_status.joined = (uint16_t)s->joined;
+                tx.body.room_status.ready = (uint16_t)s->ready;
+                tx.body.room_status.expected = 2;
+                tx.body.room_status.countdown_ms = s->cd;
+                send_msg(DNET_OP_ROOM_STATUS, 0, SESSION, 0, 0);
+                printf("stub: ROOM_STATUS phase=%d joined=%d countdown_ms=%u at %d ms\n",
+                       s->phase, s->joined, s->cd, s->ms);
+            }
+        }
+
         if (!started && start_at && now >= start_at) {
             memset(&tx, 0, sizeof tx);
             tx.body.match_start.server_tick = tick;
@@ -433,6 +508,7 @@ int main(int argc, char **argv)
             tx.body.match_start.match_seed = 1;
             send_msg(DNET_OP_MATCH_START, 0, SESSION, 0, 0);
             started = 1;
+            match_started = 1;
             next_snap = now;
             printf("stub: MATCH_START\n");
         }
@@ -518,6 +594,13 @@ int main(int argc, char **argv)
            st.last_seq, st.fire_inputs, st.bad_buttons, st.max_per_sec,
            st.rate_errors, st.pings, st.leave, st.peer_closed,
            st.decode_errors, dnet_decoder_buffered_bytes(dec), st.frames);
+    /* D03, on a line of its own so that the older checks are untouched. */
+    printf("stub d03: player_id=%d ready_wait_ms=%lld pings_before_ready=%d"
+           " inputs_before_start=%d script_steps=%d ready_to_close_ms=%lld\n",
+           player_id,
+           ready_at ? (long long)((ready_at - welcome_at) / 1000000) : -1LL,
+           st.pings_before_ready, st.inputs_before_start, st.script_sent,
+           ready_at && peer_closed_at ? (long long)((peer_closed_at - ready_at) / 1000000) : -1LL);
     dnet_decoder_destroy(dec);
     close(fd);
     return 0;
