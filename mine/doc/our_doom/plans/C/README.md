@@ -7,6 +7,7 @@
 | [C 開發路線圖](development_plan.md) | v0.2 凍結前臨時版，C 主責 2026-12-11 核准；凍結前補完整版 | B04、C01–C09 |
 | [百人玩家上限盤點](12_c04_player_limit_audit.md) | 盤點四人上限相關原碼與修正責任 | C04 |
 | [C01 任務紀錄](tasks/C01.md) | headless 原型的核准補登、驗證與交接 | C01 |
+| [C03 任務紀錄](tasks/C03.md) | Room 狀態機、slot 與 READY／倒數；實作計畫 v1.1，C 主責 2026-12-15 核准 | C03 |
 | [C04 任務紀錄](tasks/C04.md) | 盤點核准補登、全域 `MAXPLAYERS=100` 決定；實作計畫待提出 | C04 |
 
 資料夾：[設計](design/) · [測試](testing/) · [任務](tasks/)
