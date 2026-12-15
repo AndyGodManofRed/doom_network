@@ -44,8 +44,9 @@ void I_NetCmd (void);
 // thread never calls DOOM or X11 code; the two sides exchange copies
 // through the bounded queues in i_netq.h.
 //
-// D02a has no TCP yet. The only thread source is a FAKE one (a test
-// stand-in, not a server), enabled with -fakesnap_thread.
+// Two thread sources exist. -connect <host> starts the TCP source
+// (D02b), which speaks protocol v1 through B's libdnet.a.
+// -fakesnap_thread starts a FAKE one (a test stand-in, not a server).
 //
 
 #include "doomtype.h"
@@ -70,8 +71,25 @@ typedef struct
 } i_netout_t;
 
 // Events from the network thread. They are never dropped silently.
-#define I_NETEV_UP		1	// the source is producing
-#define I_NETEV_DOWN		2	// the source failed and stopped
+// Only state changes are events; per-frame traffic is only counted.
+#define I_NETEV_UP		1	// the fake source is producing
+#define I_NETEV_DOWN		2	// the source stopped by itself.
+					// TCP: code is I_NETEND_*
+#define I_NETEV_CONNECTED	3	// TCP: connected, HELLO queued
+#define I_NETEV_WELCOME		4	// TCP: code is our player_id
+#define I_NETEV_READY_ACK	5	// TCP: the room accepted READY
+#define I_NETEV_MATCH_START	6	// TCP: code is the player count
+
+// Why the TCP source stopped by itself (code of I_NETEV_DOWN).
+#define I_NETEND_NONE		0	// still running, or stopped on request
+#define I_NETEND_CONNECT	1	// no TCP connection within the limit
+#define I_NETEND_HANDSHAKE	2	// no or unusable WELCOME/READY_ACK
+#define I_NETEND_WAD		3	// ERROR(WAD_MISMATCH)
+#define I_NETEND_PROTO		4	// bad frame, body, session or opcode
+#define I_NETEND_LINK		5	// peer closed, I/O error, no PONG
+#define I_NETEND_SENDQ		6	// the local send queue is full
+#define I_NETEND_SHUTDOWN	7	// SERVER_SHUTDOWN: not a failure
+#define I_NETEND_SERVERERR	8	// any other ERROR that ends the session
 
 typedef struct
 {
@@ -93,6 +111,35 @@ typedef struct
     int			overflow;	// a reliable event was lost
     int			started;
     int			joined;
+
+    // TCP source. Owned by the network thread while it runs, so these
+    // are only filled in once the thread has been joined.
+    int			tcp;		// 1 when the TCP source was used
+    int			tcp_state;	// last state, see i_net.c
+    int			tcp_end;	// I_NETEND_*
+    int			tcp_error;	// code of the last ERROR, 0 = none
+    int			tcp_errno;	// errno of the failing call, or 0
+    int			tcp_decode;	// libdnet result of a rejected frame
+    int			tcp_player;	// player_id of WELCOME, -1 = none
+    int			tcp_closed;	// the thread closed its socket
+    unsigned long	tcp_bytes_in;
+    unsigned long	tcp_tail_bytes;	// partial frame left at EOF
+    unsigned long	tcp_frames_in;
+    unsigned long	tcp_snaps_in;
+    unsigned long	tcp_room_status;
+    unsigned long	tcp_combat;
+    unsigned long	tcp_errors_in;
+    unsigned long	tcp_inputs_wire;	// INPUT frames queued
+    unsigned long	tcp_inputs_coalesced;	// merged into a newer one
+    unsigned long	tcp_inputs_prestart;	// dropped before RUNNING
+    unsigned		tcp_input_max_per_sec;
+    unsigned long	tcp_acks;
+    unsigned long	tcp_pings;
+    unsigned long	tcp_pongs;
+    long		tcp_rtt_us;	// last PING round trip, -1 = none
+    unsigned long	tcp_would_block;
+    unsigned long	tcp_partial_writes;
+    unsigned long	tcp_bytes_out;
 } i_netstats_t;
 
 // Prints "Error: ..." and exits with code 1. For command-line mistakes
@@ -101,8 +148,17 @@ typedef struct
 void I_NetClientArgError (const char* fmt, ...);
 
 // -connect <host> [-port <port>], parsed by I_InitNetwork.
-// D02a only checks the values; it does not connect.
 boolean I_NetClientConnectParms (const char** host, int* port);
+
+// Starts the network thread with the TCP source: connect, HELLO with
+// the SHA-256 of wadpath, READY after WELCOME, then SNAPSHOT in and
+// INPUT out. name is 1..24 of [A-Za-z0-9_-], checked by the caller.
+// The thread opens and closes the socket itself. Returns
+// I_NETSTART_OK, or why nothing was started.
+#define I_NETSTART_OK		0
+#define I_NETSTART_RESOLVE	1	// the host name has no IPv4 address
+#define I_NETSTART_THREAD	2	// queue or thread could not be made
+int I_NetClientStartTcp (const char* wadpath, const char* name);
 
 // Faults the stand-in can be told to produce, for the tests only.
 #define I_NETFAKE_NOFAULT	0
@@ -116,6 +172,7 @@ boolean I_NetClientConnectParms (const char** host, int* port);
 boolean I_NetClientStartFake (int fail_after, int fault);
 
 // Stops and joins the thread. Safe to call twice or without a start.
+// The TCP source first sends LEAVE and waits briefly for LEAVE_ACK.
 void I_NetClientStop (void);
 
 // Non-blocking. Each returns true when it filled its argument.

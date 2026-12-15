@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # D02a smoke test: network thread and bounded queues of the graphical
 # client, driven by the FAKE thread source (a test stand-in, not a
-# server). There is no TCP in D02a.
+# server). The TCP source of D02b has its own test, d02_tcp_smoke.sh.
 #
 # REQUIRED checks of the D02a plan:
 #   1. queue/thread stress test, plain and with -fsanitize=thread
-#   2. clean build with -pthread passed through CC (Makefile untouched)
+#   2. clean build with the Makefile defaults
 #   3. T17: single player still starts without the new options
 #   4. -fakesnap_thread for 350 tics: snapshots cross the queue
 #   5. normal exit and SIGTERM both end within 3 s with the thread joined
 #   6. link-down event from the thread ends the client in order
-#   7. -connect/-port are checked, and nothing connects
+#   7. -connect/-port are checked; with -fakesnap_thread nothing connects
 #   8. D's files do not use A's temporary protocol
 #   9. the D01 smoke test still passes
 #
@@ -28,7 +28,7 @@
 #   linuxdoom-1.10/tests/d02_net_thread_smoke.sh
 # Environment:
 #   D02_DISPLAY  X display to use         (default :3)
-#   D02_CC       compiler passed to make  (default "gcc -std=gnu17 -fpermissive -pthread")
+#   D02_CC       compiler passed to make  (default: none, plain "make")
 #   D02_REPEAT   exit-path repetitions    (default 20)
 
 set -u
@@ -36,7 +36,10 @@ set -u
 DOOMDIR="$(cd "$(dirname "$0")/.." && pwd)"   # linuxdoom-1.10
 REPO="$(cd "$DOOMDIR/.." && pwd)"
 DISP="${D02_DISPLAY:-:3}"
-CC_CMD="${D02_CC:-gcc -std=gnu17 -fpermissive -pthread}"
+CC_CMD="${D02_CC:-}"
+# The Makefile sets the C standard and -pthread itself; CC is only
+# overridden when D02_CC asks for it.
+build() { if [ -n "$CC_CMD" ]; then make CC="$CC_CMD"; else make; fi; }
 REPEAT="${D02_REPEAT:-20}"
 BIN="$DOOMDIR/linux/linuxxdoom"
 TBIN="$DOOMDIR/linux/d02"
@@ -80,9 +83,9 @@ else
     fail "stress test under ThreadSanitizer rc=$rc (see $OUT/stress_tsan.log)"
 fi
 
-echo "== 2. clean build with: make CC=\"$CC_CMD\""
+echo "== 2. clean build with: make${CC_CMD:+ CC=\"$CC_CMD\"}"
 make clean >/dev/null 2>&1
-if make CC="$CC_CMD" >"$OUT/build.log" 2>&1 && [ -x "$BIN" ]; then
+if build >"$OUT/build.log" 2>&1 && [ -x "$BIN" ]; then
     pass "make produced linux/linuxxdoom"
 else
     fail "make failed (see $OUT/build.log)"; exit 1
@@ -196,7 +199,7 @@ else
     fail "start failure path: rc=$rc (see $OUT/nostart.log)"
 fi
 
-echo "== 7. -connect and -port are checked; D02a does not connect"
+echo "== 7. -connect and -port are checked; the stand-in does not connect"
 # expect_error NAME PATTERN ARGS...: must end by itself with exit code 1
 expect_error() {
     local name=$1 pat=$2; shift 2
@@ -208,7 +211,8 @@ expect_error() {
         fail "$*: rc=$rc (see $OUT/connect_$name.log)"
     fi
 }
-expect_error alone   'TCP is not implemented yet'      -connect 127.0.0.1 -port 55029
+# D02b: -connect alone now starts the TCP source (d02_tcp_smoke.sh).
+expect_error badname 'is not a valid name'             -connect 127.0.0.1 -port 55029 -name a.b
 expect_error net     'cannot be combined with -net'    -connect 127.0.0.1 -net 1
 expect_error nohost  'needs a host'                    -connect
 expect_error badport 'is not a TCP port'               -connect 127.0.0.1 -port 70000 -fakesnap_thread
