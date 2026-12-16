@@ -158,8 +158,10 @@ typedef struct
     unsigned long	tcp_partial_writes;
     unsigned long	tcp_bytes_out;
     // D03
-    int			tcp_ready_sent;		// READY went out
-    long		tcp_ready_wait_ms;	// WELCOME until READY, -1
+    int			tcp_ready_sent;		// READY was queued
+    long		tcp_ready_wait_ms;	// WELCOME until READY queued, -1
+    long		tcp_ready_flush_ms;	// queued until all of it was
+						// written to the socket, -1
     unsigned long	tcp_pings_joined;	// PING sent before READY
 } i_netstats_t;
 

@@ -1165,12 +1165,14 @@ static void D_ClientFinish (int reason)
 	{
 	    printf ("d03 summary: player_id=%d session=%u camera=%d"
 		    " camera_refused=%d level_ready=%d ready_sent=%d"
-		    " ready_wait_ms=%ld pings_before_ready=%lu"
+		    " ready_wait_ms=%ld ready_flush_ms=%ld"
+		    " pings_before_ready=%lu"
 		    " ready_line=%d match_started=%d room_phase=%d"
 		    " room_lines=%d countdown_cancels=%d\n",
 		    client_selfid, client_session, client_join.camera,
 		    client_join.camerarefused, client_levelsent,
 		    ns.tcp_ready_sent, ns.tcp_ready_wait_ms,
+		    ns.tcp_ready_flush_ms,
 		    ns.tcp_pings_joined, client_join.readyline,
 		    client_matchstarted,
 		    client_roomknown ? client_room.phase : -1,

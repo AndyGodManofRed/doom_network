@@ -12,6 +12,9 @@
 #   1. default "make" builds; no new warning in D's files
 #   2. READY waits for the window and the level; PING goes on meanwhile;
 #      the READY_ACK limit starts when READY is really sent
+#   2b. READY held in the client's send queue: the READY_ACK limit starts
+#      when the whole frame was written to the socket, and a READY that
+#      cannot be written at all ends the session after two seconds
 #   3. the ready line: exact text, once, before MATCH_START, nowhere else
 #   4. SIGTERM/SIGINT after WELCOME and before READY: clean exit
 #   5. camera follows the player_id of WELCOME; refused when that slot
@@ -173,6 +176,44 @@ check "no READY_ACK: READY was $(field ready_wait_ms "$SD") ms after WELCOME (at
 check "no READY_ACK: gave up $(field ready_to_close_ms "$SD") ms after READY (1800..2800)" \
     [ "$(field ready_to_close_ms "$SD")" -ge 1800 -a "$(field ready_to_close_ms "$SD")" -le 2800 ]
 
+echo "== 2b. READY held in the client's own send queue (review round 1)"
+# -connect_readyhold N: the client writes nothing for N ms after it queued
+# READY. This is a hook at the client's flush call, not a socket that the
+# kernel really refuses; the timers cannot tell the two apart.
+# The reviewer's case: 1.2 s in the queue, then a server that needs 1.0 s.
+# READY_ACK comes 2.2 s after READY was queued, 1.0 s after it was written.
+run ready_held normal "--ack-delay-ms 1000" -fakesnap_tics 300 -connect_readyhold 1200
+check "held 1.2 s, answered 1.0 s later: exit code 0, match started" [ "$rc" -eq 0 -a "$(field match_started "$S3")" = 1 ]
+check "held 1.2 s: READY left the queue after $(field ready_flush_ms "$S3") ms (1200..1700)" \
+    [ "$(field ready_flush_ms "$S3")" -ge 1200 -a "$(field ready_flush_ms "$S3")" -le 1700 ]
+a=$(sed -n 's/^stub: READY_ACK \([0-9]*\) ms after READY$/\1/p' "$OUT/ready_held.stub")
+check "held 1.2 s: the peer got READY once and answered ${a:-?} ms later (at least 1000)" \
+    [ "$(field ready "$SS")" = 1 -a "${a:-0}" -ge 1000 ]
+check "held 1.2 s: no timeout, no ERROR, ready line printed once" \
+    [ "$(field reason "$S2")" = ticlimit -a "$(field errors_in "$TC")" = 0 -a "$(wordcount ready_held)" -eq 1 ]
+# The same hold and no answer at all: two seconds from the write, not 0.8.
+run ready_held_noack no-ready-ack "" -connect_readyhold 1200
+check "held 1.2 s, no READY_ACK: exit code 3, reason=handshake_failed" [ "$rc" -eq 3 -a "$(field reason "$S2")" = handshake_failed ]
+check "held 1.2 s, no READY_ACK: gave up $(field ready_to_close_ms "$SD") ms after the peer got READY (1800..2800)" \
+    [ "$(field ready_to_close_ms "$SD")" -ge 1800 -a "$(field ready_to_close_ms "$SD")" -le 2800 ]
+# READY that never leaves: the send limit ends the session by itself.
+run ready_stuck lobby "" -connect_readyhold 100000
+check "never written: exit code 3, reason=handshake_failed, errno ETIMEDOUT" \
+    [ "$rc" -eq 3 -a "$(field reason "$S2")" = handshake_failed -a "$(field errno "$TC")" = 110 ]
+check "never written: READY was queued but never left (ready_flush_ms=$(field ready_flush_ms "$S3")), the peer saw none" \
+    [ "$(field ready_sent "$S3")" = 1 -a "$(field ready_flush_ms "$S3")" = -1 -a "$(field ready "$SS")" = 0 ]
+a=$(( $(field welcome_to_close_ms "$SD") - $(field ready_wait_ms "$S3") ))
+check "never written: the peer saw the close $a ms after READY was queued (1800..2800)" [ "$a" -ge 1800 -a "$a" -le 2800 ]
+check "never written: thread joined, socket closed, no ready line" \
+    [ "$(field thread_joined "$S2")" = 1 -a "$(field socket_closed "$TC")" = 1 -a "$(wordcount ready_stuck)" -eq 0 ]
+# READY is queued about 3.1 s after the start here and would time out at
+# 5.1 s; the signal comes in between.
+run_signal stuck_term lobby "" TERM 4 -connect_readydelay 70 -connect_readyhold 100000
+check "SIGTERM while READY is stuck: exit code 0 in $ms ms, reason=signal, thread joined, socket closed" \
+    [ "$rc" -eq 0 -a "$ms" -lt 3000 -a "$(field reason "$S2")" = signal -a "$(field thread_joined "$S2")" = 1 -a "$(field socket_closed "$TC")" = 1 ]
+check "SIGTERM while READY is stuck: READY was queued and had not left (ready_flush_ms=$(field ready_flush_ms "$S3"))" \
+    [ "$(field ready_sent "$S3")" = 1 -a "$(field ready_flush_ms "$S3")" = -1 -a "$(field ready "$SS")" = 0 ]
+
 echo "== 3. the ready line"
 check "exact text: $(grep -a "$WORD" "$OUT/ready_now.log" | head -1)" \
     [ "$(grep -ac "^$WORD player_id=0 session=[0-9][0-9]*\$" "$OUT/ready_now.log")" -eq 1 ]
@@ -317,9 +358,13 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     check "tsan cancelled countdown: exit code 0, one cancel" [ "$rc" -eq 0 -a "$(field countdown_cancels "$S3")" = 1 ]
     run_signal tsan_term lobby "" TERM 4 -connect_readydelay 100000
     check "tsan SIGTERM before READY: exit code 0, LEAVE received" [ "$rc" -eq 0 -a "$(field leave "$SS")" = 1 ]
+    run tsan_held normal "--ack-delay-ms 1000" -fakesnap_tics 300 -connect_readyhold 1200
+    check "tsan READY held 1.2 s, answered 1.0 s later: exit code 0, match started" [ "$rc" -eq 0 -a "$(field match_started "$S3")" = 1 ]
+    run tsan_stuck lobby "" -connect_readyhold 100000
+    check "tsan READY never written: exit code 3, reason=handshake_failed" [ "$rc" -eq 3 -a "$(field reason "$S2")" = handshake_failed ]
     unset CLIENT
     n=$(cat "$OUT"/tsan_*.log | grep -ac 'WARNING: ThreadSanitizer')
-    check "no ThreadSanitizer report in 4 runs ($n found)" [ "$n" -eq 0 ]
+    check "no ThreadSanitizer report in 6 runs ($n found)" [ "$n" -eq 0 ]
 else
     fail "ThreadSanitizer build failed (see $OUT/tsan_build.log)"
 fi

@@ -536,6 +536,9 @@ static void* I_NetFakeThread (void* arg)
 //
 #define NETTCP_CONNECT_MS	3000	// engineering default
 #define NETTCP_REPLY_MS		2000	// protocol: wait for a reply
+// Longest time READY may sit in the send queue before all of it has
+// been written to the socket (engineering default, D03 review round 1).
+#define NETTCP_READY_SEND_MS	2000
 #define NETTCP_LEAVE_MS		500	// engineering default
 #define NETTCP_PING_MS		2000	// protocol
 #define NETTCP_PONG_LOST_MS	6000	// protocol
@@ -551,7 +554,7 @@ static void* I_NetFakeThread (void* arg)
 
 #define NETTCP_ST_CONNECTING	0
 #define NETTCP_ST_HELLO_SENT	1
-#define NETTCP_ST_JOINED	2	// WELCOME seen, READY sent
+#define NETTCP_ST_JOINED	2	// WELCOME seen; READY not sent or not acked
 #define NETTCP_ST_LOBBY		3	// READY_ACK seen
 #define NETTCP_ST_RUNNING	4	// MATCH_START seen
 #define NETTCP_ST_LEAVING	5	// LEAVE sent
@@ -565,6 +568,7 @@ typedef struct
     char		name[DNET_MAX_NAME_SIZE + 1];
     int			sndbuf;		// test only, 0 = system default
     size_t		sendq_bytes;
+    int			ready_hold_ms;	// test only, see I_NetTcpHeld
 
     // --- thread only ---
     int			fd;
@@ -591,8 +595,18 @@ typedef struct
     i_netout_t		input;		// newest unsent input
     boolean		fire;		// union of BT_ATTACK over merged inputs
     int			err_open;	// ERROR code no reply has followed yet
-    boolean		ready_sent;	// D03: READY is on its way or acked
+    boolean		ready_sent;	// D03: READY is in the send queue or beyond
+    boolean		ready_flushed;	// all of READY was written to the socket
     uint64_t		welcome_at;
+    // Every frame goes through the one FIFO send queue and none is ever
+    // dropped from it, so a frame is identified by the stream position
+    // of its last byte: it has left the queue once out_written reaches
+    // that position.
+    uint64_t		out_queued;	// bytes pushed to the queue, ever
+    uint64_t		out_written;	// bytes the socket took, ever
+    uint64_t		ready_end;	// out_queued just after READY
+    uint64_t		ready_queued_at;
+    uint64_t		hold_until;	// test only, 0 = none
 
     // Counters; the main thread reads them after the join.
     i_netstats_t	st;
@@ -611,6 +625,7 @@ static boolean		netroom_fresh;
 static boolean		nettcp_used;		// main thread only
 static int		connect_sndbuf;		// -connect_sndbuf, test only
 static int		connect_sendq;		// -connect_sendq, test only
+static int		connect_readyhold;	// -connect_readyhold, test only
 
 
 static void I_NetTcpEnd (nettcp_t* t, int why)
@@ -697,6 +712,7 @@ static boolean I_NetTcpQueue (nettcp_t* t, uint16_t opcode, uint32_t req)
 						 : I_NETEND_PROTO);
 	return false;
     }
+    t->out_queued += flen;
     return true;
 }
 
@@ -909,7 +925,14 @@ static void I_NetTcpReplied (nettcp_t* t)
 
 // D03: READY goes out once the main thread has a window and a level,
 // so that a player who counts as ready can really see the match start.
-// The two second limit for READY_ACK starts here, not at WELCOME.
+//
+// Two limits follow, one after the other (review round 1):
+//   1. NETTCP_READY_SEND_MS from here until the whole READY frame has
+//      been written to the socket. A link that takes nothing must not
+//      keep the client waiting for ever.
+//   2. NETTCP_REPLY_MS for READY_ACK, started in I_NetTcpReadyFlushed.
+//      The server cannot answer a READY it has not been sent, so time
+//      spent in our own queue is not charged to it.
 static void I_NetTcpSendReady (nettcp_t* t)
 {
     if (t->state != NETTCP_ST_JOINED || t->ready_sent
@@ -921,9 +944,37 @@ static void I_NetTcpSendReady (nettcp_t* t)
     if (!I_NetTcpQueue (t, DNET_OP_READY, t->ready_req))
 	return;
     t->ready_sent = true;
+    t->ready_end = t->out_queued;
+    t->ready_queued_at = t->now;
     t->st.tcp_ready_sent = 1;
     t->st.tcp_ready_wait_ms = (long)((t->now - t->welcome_at)/1000000);
-    t->deadline = I_NetTcpAfter (t, NETTCP_REPLY_MS);
+    t->deadline = I_NetTcpAfter (t, NETTCP_READY_SEND_MS);
+    if (t->ready_hold_ms > 0)
+	t->hold_until = I_NetTcpAfter (t, t->ready_hold_ms);
+}
+
+// Called after every write. Acts once, when the last byte of READY has
+// been handed to the local TCP: the wait for READY_ACK starts now.
+static void I_NetTcpReadyFlushed (nettcp_t* t)
+{
+    if (!t->ready_sent || t->ready_flushed
+	|| t->out_written < t->ready_end)
+	return;
+
+    t->ready_flushed = true;
+    t->st.tcp_ready_flush_ms =
+	(long)((t->now - t->ready_queued_at)/1000000);
+    // Limit 1 is the one running unless we are already leaving.
+    if (t->state == NETTCP_ST_JOINED)
+	t->deadline = I_NetTcpAfter (t, NETTCP_REPLY_MS);
+}
+
+// Test only (-connect_readyhold N): for N ms after READY was queued
+// nothing is written, as if the socket took no bytes. The frames stay
+// in the queue and go out afterwards.
+static boolean I_NetTcpHeld (nettcp_t* t)
+{
+    return t->hold_until && !dnet_deadline_expired (t->now, t->hold_until);
 }
 
 static void I_NetTcpRoom (nettcp_t* t)
@@ -995,7 +1046,8 @@ static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
     switch (op)
     {
       case DNET_OP_READY_ACK:
-	if (t->state == NETTCP_ST_JOINED && t->ready_sent
+	// An answer to a READY that has not left yet is not one.
+	if (t->state == NETTCP_ST_JOINED && t->ready_flushed
 	    && h->request_id == t->ready_req)
 	{
 	    t->state = NETTCP_ST_LOBBY;
@@ -1158,9 +1210,16 @@ static void I_NetTcpFlush (nettcp_t* t)
 
     if (dnet_sendq_empty (t->sq))
 	return;
+    if (I_NetTcpHeld (t))
+    {
+	t->st.tcp_would_block++;
+	return;
+    }
 
     r = dnet_sendq_flush (t->sq, t->fd, NETTCP_FLUSH_BUDGET, &written, &err);
     t->st.tcp_bytes_out += written;
+    t->out_written += written;
+    I_NetTcpReadyFlushed (t);
     if (r == DNET_WOULD_BLOCK)
 	t->st.tcp_would_block++;
     else if (r != DNET_OK)
@@ -1255,6 +1314,8 @@ static int I_NetTcpTimeout (nettcp_t* t)
     }
     if (t->have_input && t->next_input < next)
 	next = t->next_input;
+    if (I_NetTcpHeld (t) && t->hold_until < next)
+	next = t->hold_until;
 
     if (next <= t->now)
 	return 0;
@@ -1272,6 +1333,7 @@ static void* I_NetTcpThread (void* arg)
     t->st.tcp_player = -1;
     t->st.tcp_rtt_us = -1;
     t->st.tcp_ready_wait_ms = -1;
+    t->st.tcp_ready_flush_ms = -1;
 
     if (!I_NetTcpClock (t))
 	goto done;
@@ -1305,7 +1367,7 @@ static void* I_NetTcpThread (void* arg)
 	// would return at once every time.
 	if (t->state == NETTCP_ST_CONNECTING)
 	    pfd[0].events = POLLOUT;
-	else if (!dnet_sendq_empty (t->sq))
+	else if (!dnet_sendq_empty (t->sq) && !I_NetTcpHeld (t))
 	    pfd[0].events |= POLLOUT;
 	pfd[0].revents = 0;
 	pfd[1].fd = l->wakefd[0];
@@ -1464,6 +1526,7 @@ int I_NetClientStartTcp (const char* wadpath, const char* name)
     strncpy (nettcp.wadpath, wadpath, sizeof(nettcp.wadpath)-1);
     strncpy (nettcp.name, name, sizeof(nettcp.name)-1);
     nettcp.sndbuf = connect_sndbuf;
+    nettcp.ready_hold_ms = connect_readyhold;
     nettcp.sendq_bytes = connect_sendq > 0 ? (size_t)connect_sendq
 					   : NETTCP_SENDQ_BYTES;
 
@@ -1633,7 +1696,11 @@ static boolean I_NetClientCheckConnect (void)
     }
 
     // Test only: a small socket send buffer and a small send queue,
-    // to reach short writes and a full queue quickly.
+    // to reach short writes and a full queue quickly; and a time during
+    // which nothing is written after READY was queued.
+    p = M_CheckParm ("-connect_readyhold");
+    if (p && p < myargc-1)
+	connect_readyhold = atoi (myargv[p+1]);
     p = M_CheckParm ("-connect_sndbuf");
     if (p && p < myargc-1)
 	connect_sndbuf = atoi (myargv[p+1]);

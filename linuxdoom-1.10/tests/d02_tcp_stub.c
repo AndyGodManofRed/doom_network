@@ -11,7 +11,8 @@
  *       tests/d02_tcp_stub.c linux/lib/libdnet.a -lcrypto -pthread
  *
  * Usage: tcp_stub --port N --wad FILE [--scenario NAME] [--pause-ms N]
- *                 [--dribble] [--max-ms N]
+ *                 [--dribble] [--max-ms N] [--player-id N]
+ *                 [--ack-delay-ms N]
  * It prints "STUB_READY" when listening and one "stub summary:" line.
  */
 #define _GNU_SOURCE
@@ -72,6 +73,11 @@ static struct {
 } st;
 static uint64_t welcome_at, ready_at, peer_closed_at;
 static int match_started;
+/* D03 review round 1: --ack-delay-ms, a server that takes this long to
+ * answer READY. The answer is due at ack_at for request ack_req. */
+static int ack_delay_ms;
+static uint64_t ack_at;
+static uint32_t ack_req;
 
 /* D03: what a real room sends between READY and MATCH_START. Times are
  * milliseconds after READY. countdown_ms is what the room would report;
@@ -237,6 +243,36 @@ static int started; /* MATCH_START sent */
 static int ponged;  /* at least one PONG sent */
 static uint64_t start_at, next_snap;
 
+/* The answer to READY, and what the scenario's room does next. */
+static void ready_reply(uint32_t req)
+{
+    memset(&tx, 0, sizeof tx);
+    send_msg(DNET_OP_READY_ACK, req, SESSION, 0, 0);
+    printf("stub: READY_ACK %llu ms after READY\n",
+           (unsigned long long)((now - ready_at) / 1000000));
+    if (scenario == SC_LOBBY || scenario == SC_COUNTDOWN
+        || scenario == SC_COUNTDOWN_CANCEL) {
+        /* Alone in a room for two; what follows is in the script. */
+        memset(&tx, 0, sizeof tx);
+        tx.body.room_status.phase = DNET_PHASE_LOBBY;
+        tx.body.room_status.joined = 1;
+        tx.body.room_status.ready = 1;
+        tx.body.room_status.expected = 2;
+        send_msg(DNET_OP_ROOM_STATUS, 0, SESSION, 0, 0);
+        script = scenario == SC_COUNTDOWN ? script_countdown
+               : scenario == SC_COUNTDOWN_CANCEL ? script_cancel : NULL;
+        return;
+    }
+    memset(&tx, 0, sizeof tx);
+    tx.body.room_status.phase = DNET_PHASE_COUNTDOWN;
+    tx.body.room_status.joined = 2;
+    tx.body.room_status.ready = 2;
+    tx.body.room_status.expected = 2;
+    tx.body.room_status.countdown_ms = 300;
+    send_msg(DNET_OP_ROOM_STATUS, 0, SESSION, 0, 0);
+    start_at = now + 300000000ull;
+}
+
 static void on_frame(void)
 {
     const dnet_header_t *h = &frame.header;
@@ -298,29 +334,12 @@ static void on_frame(void)
                (unsigned long long)((now - welcome_at) / 1000000), st.pings);
         if (scenario == SC_NO_READY_ACK)
             break;
-        memset(&tx, 0, sizeof tx);
-        send_msg(DNET_OP_READY_ACK, h->request_id, SESSION, 0, 0);
-        if (scenario == SC_LOBBY || scenario == SC_COUNTDOWN
-            || scenario == SC_COUNTDOWN_CANCEL) {
-            /* Alone in a room for two; what follows is in the script. */
-            memset(&tx, 0, sizeof tx);
-            tx.body.room_status.phase = DNET_PHASE_LOBBY;
-            tx.body.room_status.joined = 1;
-            tx.body.room_status.ready = 1;
-            tx.body.room_status.expected = 2;
-            send_msg(DNET_OP_ROOM_STATUS, 0, SESSION, 0, 0);
-            script = scenario == SC_COUNTDOWN ? script_countdown
-                   : scenario == SC_COUNTDOWN_CANCEL ? script_cancel : NULL;
+        if (ack_delay_ms > 0) {
+            ack_req = h->request_id;
+            ack_at = now + (uint64_t)ack_delay_ms * 1000000ull;
             break;
         }
-        memset(&tx, 0, sizeof tx);
-        tx.body.room_status.phase = DNET_PHASE_COUNTDOWN;
-        tx.body.room_status.joined = 2;
-        tx.body.room_status.ready = 2;
-        tx.body.room_status.expected = 2;
-        tx.body.room_status.countdown_ms = 300;
-        send_msg(DNET_OP_ROOM_STATUS, 0, SESSION, 0, 0);
-        start_at = now + 300000000ull;
+        ready_reply(h->request_id);
         break;
 
     case DNET_OP_INPUT:
@@ -388,6 +407,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--max-ms") && i + 1 < argc) max_ms = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--dribble")) dribble = 1;
         else if (!strcmp(argv[i], "--player-id") && i + 1 < argc) player_id = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ack-delay-ms") && i + 1 < argc) ack_delay_ms = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) {
             int k;
             scenario = -1;
@@ -399,7 +419,8 @@ int main(int argc, char **argv)
     }
     if (port <= 0 || !wad_path || scenario < 0) {
         fprintf(stderr, "usage: tcp_stub --port N --wad FILE [--scenario NAME]"
-                        " [--pause-ms N] [--dribble] [--max-ms N]\n");
+                        " [--pause-ms N] [--dribble] [--max-ms N]"
+                        " [--player-id N] [--ack-delay-ms N]\n");
         return 2;
     }
 
@@ -481,6 +502,12 @@ int main(int argc, char **argv)
         }
         if (done)
             break;
+
+        /* D03: a late answer to READY. */
+        if (ack_at && now >= ack_at) {
+            ack_at = 0;
+            ready_reply(ack_req);
+        }
 
         /* D03: the next step of the lobby script, if its time has come. */
         if (script && ready_at && script[st.script_sent].ms >= 0
@@ -596,11 +623,13 @@ int main(int argc, char **argv)
            st.decode_errors, dnet_decoder_buffered_bytes(dec), st.frames);
     /* D03, on a line of its own so that the older checks are untouched. */
     printf("stub d03: player_id=%d ready_wait_ms=%lld pings_before_ready=%d"
-           " inputs_before_start=%d script_steps=%d ready_to_close_ms=%lld\n",
+           " inputs_before_start=%d script_steps=%d ready_to_close_ms=%lld"
+           " welcome_to_close_ms=%lld\n",
            player_id,
            ready_at ? (long long)((ready_at - welcome_at) / 1000000) : -1LL,
            st.pings_before_ready, st.inputs_before_start, st.script_sent,
-           ready_at && peer_closed_at ? (long long)((peer_closed_at - ready_at) / 1000000) : -1LL);
+           ready_at && peer_closed_at ? (long long)((peer_closed_at - ready_at) / 1000000) : -1LL,
+           welcome_at && peer_closed_at ? (long long)((peer_closed_at - welcome_at) / 1000000) : -1LL);
     dnet_decoder_destroy(dec);
     close(fd);
     return 0;
