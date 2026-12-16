@@ -271,6 +271,10 @@ int GetLocalAddress (void)
 #define NET_DEFAULT_PORT	55029
 #define NET_EVENT_CAP		16
 #define NET_INPUT_CAP		64
+// D04. A kill is announced to the whole room, so a busy second of a
+// hundred players is a few dozen events; the main thread empties the
+// queue 35 times a second.
+#define NET_COMBAT_CAP		64
 
 static i_netlink_t	netlink;
 static boolean		netlink_ready;		// main thread only
@@ -279,6 +283,7 @@ static boolean		netlink_ready;		// main thread only
 static d_snapshot_t	net_snapbuf;
 static i_netevent_t	net_evbuf[NET_EVENT_CAP];
 static i_netout_t	net_inbuf[NET_INPUT_CAP];
+static i_netcombat_t	net_combatbuf[NET_COMBAT_CAP];
 
 // Written before the thread starts, read-only afterwards.
 static int		netfake_failafter;
@@ -992,6 +997,28 @@ static void I_NetTcpRoom (nettcp_t* t)
     pthread_mutex_unlock (&netroom_lock);
 }
 
+// D04: hands one COMBAT_EVENT to the main thread. The body was decoded
+// and checked by libdnet; player ids and life ids are judged by the main
+// thread, which knows who is in the world.
+static void I_NetTcpCombat (nettcp_t* t, i_netlink_t* l)
+{
+    const dnet_combat_event_t*	in = &t->rx->body.combat_event;
+    i_netcombat_t		out;
+
+    memset (&out, 0, sizeof(out));
+    out.event_id = in->event_id;
+    out.server_tick = in->server_tick;
+    out.attacker = in->attacker;
+    out.victim = in->victim;
+    out.victim_life_id = in->victim_life_id;
+    out.damage = in->damage;
+    out.health_after = in->health_after;
+    out.kind = in->kind;
+
+    t->st.tcp_combat++;
+    I_NetQPushCombat (l, &out);
+}
+
 // One complete frame is in t->frame.
 static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
 {
@@ -1083,7 +1110,7 @@ static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
 	break;
 
       case DNET_OP_COMBAT_EVENT:
-	t->st.tcp_combat++;	// the HUD for these is D04
+	I_NetTcpCombat (t, l);
 	break;
 
       case DNET_OP_PONG:
@@ -1535,6 +1562,8 @@ int I_NetClientStartTcp (const char* wadpath, const char* name)
 		    net_evbuf, sizeof(net_evbuf[0]), NET_EVENT_CAP,
 		    net_inbuf, sizeof(net_inbuf[0]), NET_INPUT_CAP) < 0)
 	return I_NETSTART_THREAD;
+    I_NetQInitCombat (&netlink, net_combatbuf, sizeof(net_combatbuf[0]),
+		      NET_COMBAT_CAP);
     if (I_NetQStart (&netlink, I_NetTcpThread))
     {
 	I_NetQDestroy (&netlink);
@@ -1567,6 +1596,11 @@ boolean I_NetClientGetSnapshot (d_snapshot_t* out)
 boolean I_NetClientGetEvent (i_netevent_t* out)
 {
     return netlink_ready && I_NetQGetEvent (&netlink, out);
+}
+
+boolean I_NetClientGetCombat (i_netcombat_t* out)
+{
+    return netlink_ready && I_NetQPopCombat (&netlink, out);
 }
 
 void I_NetClientLevelReady (void)
@@ -1619,6 +1653,10 @@ void I_NetClientGetStats (i_netstats_t* out)
     out->ev_posted = q.ev_pushed;
     out->ev_highwater = q.ev_highwater;
     out->overflow = q.overflow;
+    out->cb_pushed = q.cb_pushed;
+    out->cb_taken = q.cb_popped;
+    out->cb_dropped = q.cb_dropped;
+    out->cb_highwater = q.cb_highwater;
     out->started = netlink.started;
     out->joined = netlink.joined;
 }

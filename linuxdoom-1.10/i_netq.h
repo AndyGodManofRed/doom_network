@@ -5,10 +5,12 @@
 // header uses no DOOM types so tests/d02_netq_stress.c can run the same
 // code under ThreadSanitizer without the engine.
 //
-// Three channels, all with fixed storage given by the caller:
+// Four channels, all with fixed storage given by the caller:
 //   snap    net -> main  only the newest value is kept
 //   events  net -> main  reliable: when full the link is marked broken
 //   inputs  main -> net  when full the oldest entry is dropped
+//   combat  net -> main  D04, optional: when full the oldest entry is
+//                        overwritten and counted; never breaks the link
 //
 // Locking: one mutex guards the channels and counters. The stop flag is
 // atomic and the wake pipe needs no lock, so I_NetQStop takes no lock.
@@ -55,6 +57,7 @@ typedef struct
     i_netlatest_t	snap;
     i_netring_t		events;
     i_netring_t		inputs;
+    i_netring_t		combat;		// D04; cap 0 until I_NetQInitCombat
     int			overflow;	// sticky: a reliable event was lost
 
     atomic_int		stop;
@@ -82,6 +85,11 @@ typedef struct
     unsigned long	in_refused;
     unsigned		in_highwater;
     int			overflow;
+    // D04
+    unsigned long	cb_pushed;
+    unsigned long	cb_popped;
+    unsigned long	cb_dropped;
+    unsigned		cb_highwater;
 } i_netqstats_t;
 
 
@@ -154,6 +162,17 @@ I_NetQInit
     }
     pthread_mutex_init (&l->lock, NULL);
     return 0;
+}
+
+//
+// D04: gives the combat channel its storage. Call after I_NetQInit and
+// before I_NetQStart. Without it the channel has no room and every push
+// is ignored.
+//
+static inline void
+I_NetQInitCombat (i_netlink_t* l, void* buf, size_t elemsize, unsigned cap)
+{
+    I_NetRingInit (&l->combat, buf, elemsize, cap);
 }
 
 // Only after I_NetQStop, or when the thread was never started.
@@ -322,6 +341,43 @@ static inline int I_NetQRecvInput (i_netlink_t* l, void* out)
 }
 
 
+//
+// combat: net -> main, D04
+// Display-only events (the world state comes from snapshots). A burst
+// larger than the ring overwrites the oldest entries; the loss is
+// counted and the link stays up. Returns 1 when an entry was overwritten.
+//
+static inline int I_NetQPushCombat (i_netlink_t* l, const void* ev)
+{
+    int		lost = 0;
+
+    pthread_mutex_lock (&l->lock);
+    if (l->combat.cap)
+    {
+	if (l->combat.count == l->combat.cap)
+	{
+	    l->combat.head = (l->combat.head + 1) % l->combat.cap;
+	    l->combat.count--;
+	    l->combat.dropped++;
+	    lost = 1;
+	}
+	I_NetRingPut (&l->combat, ev);
+    }
+    pthread_mutex_unlock (&l->lock);
+    return lost;
+}
+
+static inline int I_NetQPopCombat (i_netlink_t* l, void* out)
+{
+    int		got;
+
+    pthread_mutex_lock (&l->lock);
+    got = I_NetRingGet (&l->combat, out);
+    pthread_mutex_unlock (&l->lock);
+    return got;
+}
+
+
 static inline void I_NetQGetStats (i_netlink_t* l, i_netqstats_t* st)
 {
     pthread_mutex_lock (&l->lock);
@@ -338,6 +394,10 @@ static inline void I_NetQGetStats (i_netlink_t* l, i_netqstats_t* st)
     st->in_refused = l->inputs.refused;
     st->in_highwater = l->inputs.highwater;
     st->overflow = l->overflow;
+    st->cb_pushed = l->combat.pushed;
+    st->cb_popped = l->combat.popped;
+    st->cb_dropped = l->combat.dropped;
+    st->cb_highwater = l->combat.highwater;
     pthread_mutex_unlock (&l->lock);
 }
 
