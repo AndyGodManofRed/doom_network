@@ -52,7 +52,10 @@ build_headless() {
             || { echo "compile failed: $src/$s.c (see $obj/build.log)"; return 1; }
         objs="$objs $obj/$s.o"
     done
-    gcc -o "$obj/doom-headless" $objs -lm 2>>"$obj/build.log" \
+    # objects first, then libdnet (cur's i_net.c needs it since PR #19;
+    # ref takes nothing from it) and the libraries it needs
+    gcc -o "$obj/doom-headless" $objs "$DNET_LIB" -lm -lcrypto -pthread \
+        2>>"$obj/build.log" \
         || { echo "link failed (see $obj/build.log)"; return 1; }
 }
 
@@ -110,6 +113,11 @@ check_play() {
 cd "$DOOMDIR" || exit 1
 rm -rf "$OUT"
 mkdir -p "$RUN" "$OUT/refsrc"
+
+DNET_LIB="$DOOMDIR/linux/lib/libdnet.a"
+echo "== build libdnet.a (make lib) from this checkout"
+make -s lib >"$OUT/make_lib.log" 2>&1 && [ -f "$DNET_LIB" ] \
+    || { echo "make lib failed (see $OUT/make_lib.log)"; exit 1; }
 
 echo "== build cur (this checkout) and ref ($REF)"
 build_headless "$DOOMDIR" "$OUT/cur" || exit 1

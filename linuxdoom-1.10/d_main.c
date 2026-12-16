@@ -776,7 +776,7 @@ void IdentifyVersion (void)
     sprintf(doom2wad, "%s/doom2.wad", doomwaddir);
 
     // Retail.
-    doomuwad = malloc(strlen(doomwaddir)+1+8+1);
+    doomuwad = malloc(strlen(doomwaddir)+1+9+1);   // "doomu.wad" is 9 chars
     sprintf(doomuwad, "%s/doomu.wad", doomwaddir);
     
     // Registered.
