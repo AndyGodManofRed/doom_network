@@ -760,6 +760,36 @@ static void D_ClientPendingDamage (int id)
     client_pending.valid = false;
 }
 
+// D05: frame rate and render load. Main thread only. Nothing is counted
+// before the first snapshot was applied: until then the opening screen
+// wipe holds one frame for about a second.
+static struct
+{
+    boolean	measuring;
+    long long	start;		// us, CLOCK_MONOTONIC
+    long long	lastexit;	// when D_ClientRunTics last returned
+    int		frames;
+    long long	drawsum;	// us between two D_ClientRunTics calls:
+    long long	drawmax;	// D_Display, sound, the X11 update
+    int		tics;
+    long long	ticsum;		// us inside D_ClientTic
+    long long	ticmax;
+    int		spritepeak;	// most sprites in one measured frame
+    int		spritelast;	// sprites in the last frame
+    long long	spritesum;
+    int		linkedpeak;	// most player objects in the map lists
+    int		linkedexcess;	// snapshots after which more were linked
+				// than the snapshot named; must stay 0
+} client_d05;
+
+static long long D_ClientNowUs (void)
+{
+    struct timespec	ts;
+
+    clock_gettime (CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec*1000000LL + ts.tv_nsec/1000;
+}
+
 #define CLIENT_END_TICLIMIT	0
 #define CLIENT_END_SIGNAL	1
 #define CLIENT_END_LINKDOWN	2
@@ -1164,6 +1194,7 @@ boolean D_ApplySnapshot (const d_snapshot_t* snap)
 {
     boolean	seen[MAXPLAYERS];
     int		i;
+    int		linked;
 
     if (!D_ClientValidSnapshot (snap))
     {
@@ -1201,6 +1232,16 @@ boolean D_ApplySnapshot (const d_snapshot_t* snap)
     for (i=0 ; i<MAXPLAYERS ; i++)
 	if (!seen[i] && players[i].mo && !client_hidden[i])
 	    D_ClientHidePlayer (i);
+
+    // D05: only players of this snapshot may be left in the map lists.
+    linked = 0;
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (players[i].mo && !client_unlinked[i])
+	    linked++;
+    if (linked > client_d05.linkedpeak)
+	client_d05.linkedpeak = linked;
+    if (linked > snap->player_count)
+	client_d05.linkedexcess++;
 
     client_stats.applied++;
     return true;
@@ -1394,6 +1435,67 @@ D_FakeSnapshotStep
 
 
 //
+// D_ClientRenderSummary
+// D05: one line about the frame rate and the sprite list. The frame
+// rate cannot exceed TICRATE (35): D_ClientRunTics sleeps until the next
+// tic before a frame is drawn. The player objects are also counted the
+// slow way, through the thinker list and the sector lists, to show that
+// respawns leave no second object (no corpse) behind.
+//
+static void D_ClientRenderSummary (void)
+{
+    thinker_t*	th;
+    mobj_t*	mo;
+    long long	window;
+    int		limit;
+    int		framepeak;
+    int		dropped;
+    int		objects = 0;
+    int		playermobjs = 0;
+    int		linkedmobjs = 0;
+    int		i;
+
+    window = client_d05.measuring ? D_ClientNowUs () - client_d05.start : 0;
+    R_VisSpriteStats (&limit, &framepeak, &dropped);
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (players[i].mo)
+	    objects++;
+    for (th = thinkercap.next ; th && th != &thinkercap ; th = th->next)
+	if (th->function.acp1 == (actionf_p1)P_MobjThinker
+	    && ((mobj_t *)th)->type == MT_PLAYER)
+	    playermobjs++;
+    for (i=0 ; i<numsectors ; i++)
+	for (mo = sectors[i].thinglist ; mo ; mo = mo->snext)
+	    if (mo->type == MT_PLAYER)
+		linkedmobjs++;
+
+    mo = players[consoleplayer].mo;
+    printf ("d05 summary: frames=%d window_ms=%lld fps_x100=%lld"
+	    " fps_limit=%d draw_avg_us=%lld draw_max_us=%lld tics=%d"
+	    " tic_avg_us=%lld tic_max_us=%lld linked_peak=%d"
+	    " linked_excess=%d objects=%d player_mobjs=%d"
+	    " linked_player_mobjs=%d sprite_limit=%d sprite_frame_peak=%d"
+	    " sprite_dropped=%d sprite_window_peak=%d sprite_avg=%lld"
+	    " sprite_last=%d view_x=%d view_y=%d view_z=%d view_deg=%d\n",
+	    client_d05.frames, window/1000,
+	    window > 0 ? client_d05.frames*100000000LL/window : 0,
+	    TICRATE,
+	    client_d05.frames ? client_d05.drawsum/client_d05.frames : 0,
+	    client_d05.drawmax, client_d05.tics,
+	    client_d05.tics ? client_d05.ticsum/client_d05.tics : 0,
+	    client_d05.ticmax, client_d05.linkedpeak,
+	    client_d05.linkedexcess, objects, playermobjs, linkedmobjs,
+	    limit, framepeak, dropped, client_d05.spritepeak,
+	    client_d05.frames ? client_d05.spritesum/client_d05.frames : 0,
+	    client_d05.spritelast,
+	    mo ? mo->x >> FRACBITS : 0, mo ? mo->y >> FRACBITS : 0,
+	    mo ? mo->z >> FRACBITS : 0,
+	    mo ? (int)(((mo->angle >> 16) * 360) >> 16) : 0);
+}
+
+
+//
 // D_ClientFinish
 // Prints the evidence line for tests/d01_fakesnap_smoke.sh and exits.
 // Plain exit like the headless loop: I_Quit would also rewrite ~/.doomrc.
@@ -1520,6 +1622,7 @@ static void D_ClientFinish (int reason)
 		    client_d04.deferdropped,
 		    client_pending.valid ? client_pending.damage : 0);
 	    printf ("d04 hud: %s\n", client_combatmsg);
+	    D_ClientRenderSummary ();
 	}
     }
     // stdout may be a pipe (the launcher): do not leave this buffered.
@@ -2009,6 +2112,31 @@ static void D_ClientRunTics (void)
     struct timespec	nap;
     int		now;
     int		counts;
+    long long	t0;
+    long long	t1;
+
+    // D05: the time since this function last returned is one frame's
+    // drawing (D_Display, the sound update and the X11 update).
+    t0 = D_ClientNowUs ();
+    if (client_d05.measuring)
+    {
+	// The list still holds what the frame just drawn put in it.
+	client_d05.spritelast = vissprite_p ? vissprite_p - vissprites : 0;
+	client_d05.spritesum += client_d05.spritelast;
+	if (client_d05.spritelast > client_d05.spritepeak)
+	    client_d05.spritepeak = client_d05.spritelast;
+
+	t1 = t0 - client_d05.lastexit;
+	client_d05.frames++;
+	client_d05.drawsum += t1;
+	if (t1 > client_d05.drawmax)
+	    client_d05.drawmax = t1;
+    }
+    else if (client_stats.applied > 0)
+    {
+	client_d05.measuring = true;
+	client_d05.start = t0;
+    }
 
     now = I_GetTime ();
     if (!started)
@@ -2040,7 +2168,20 @@ static void D_ClientRunTics (void)
     }
 
     while (counts--)
+    {
+	t0 = D_ClientNowUs ();
 	D_ClientTic ();
+	if (client_d05.measuring)
+	{
+	    t1 = D_ClientNowUs () - t0;
+	    client_d05.tics++;
+	    client_d05.ticsum += t1;
+	    if (t1 > client_d05.ticmax)
+		client_d05.ticmax = t1;
+	}
+    }
+
+    client_d05.lastexit = D_ClientNowUs ();
 }
 
 
