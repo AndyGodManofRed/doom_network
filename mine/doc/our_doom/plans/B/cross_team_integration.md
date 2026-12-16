@@ -17,22 +17,76 @@
 
 ## 跨組提案與驗收方式（待確認）
 
-以下是 B 建議的接線方式與驗收案例。各主責可直接回覆「同意」或列出要調整的條件、原因與替代做法。B03 優先在 [PR #29](https://github.com/AndyGodManofRed/doom_network/pull/29) 討論，其餘項目在各自任務審查時定案。共享契約由團隊指定的架構負責人核准，並把結論與審查連結補入[決策紀錄](../../08_decisions_tasks.md)。
+以下以 `main-dev@c9cad7c` 為原碼基準。v1 已規定的封包與時限沿用[公開協定](../../03_protocol_v1.md)。下表列出這次要一起決定的實作方式。B03 容量與滿載規則回覆在 [PR #29](https://github.com/AndyGodManofRed/doom_network/pull/29)，其他項目回覆在 [PR #30](https://github.com/AndyGodManofRed/doom_network/pull/30)。共享契約由團隊指定的架構負責人核准，並把結論與審查連結補入[決策紀錄](../../08_decisions_tasks.md)。
+
+### 請各主責逐項回覆
+
+請引用項目編號，寫明「同意」或「需調整」及替代做法，再附能交付的版本或預計時間。已有測試時，附命令、結果及使用的對端（測試替身或真實程序）。各列的「待回覆」供組員確認後更新。A 請看 3–6，B、C 請看 1–6，D 請看 3–6，並一起核對第 2 項的玩家端行為。
+
+| 編號與時點 | 請誰回覆 | 要決定的事情 | 回覆與證據 |
+| --- | --- | --- | --- |
+| 1．B03 傳輸前 | B、C | 每方向 256 則／256 KiB、快照替換、可靠訊息滿載及雙向 EOF 處理能否採用？ | 待回覆，見 #29 |
+| 2．B02／B04 接線前 | B、C | 是否採用下列 FD 交接、控制訊息、加入取消、拒絕後關線與回覆順序？C03 的輸出如何交給 B？ | 待回覆 |
+| 3．接入 B05 前 | A、B、C、D | 能否在大廳及倒數維持心跳、按請求配對回覆，並通過延遲開始與正常尖峰測試？ | 待回覆 |
+| 4．B03 廣播與 C08 前 | B、C、D，A 驗證 | B 提供私有快照編碼入口，C 提供玩家資料與事件，A、D 核對各自收到的內容。是否接受下列欄位、順序和溢位處理？ | 待回覆 |
+| 5．B06／B07 前 | B、C，A、D 驗證 | 是否接受停止原因、時限、Worker 隔離、控制與資料通道先後中斷的處理？ | 待回覆 |
+| 6．共同建置前 | A、B、C、D | 請各自提供來源清單、執行命令、測試版本與時段。能否共用下列地圖、啟動順序、run ID 與驗收方式？ | 待回覆 |
+
+第 1 項直接影響 B03 通道實作。第 2 至 6 項可同步討論，依各自時點確認。C 可先用 B03 固定測資接 B04 adapter，A、D 可用假 Server 或測試替身重現大廳等待。各批仍需主責核准該批範圍，驗收以實際整合結果為準。
 
 ### B03／B04｜通道塞住時怎麼處理（B、C）
 
 - **容量**。每條 Worker ↔ Room 通道的兩個方向各限 256 則、256 KiB，任一上限先到就回報滿載。依完整 record 計算大小。B 建議每端向 Linux 請求 128 KiB 收送緩衝區，讀回實際值並實送最大 record。[WSL 量測](tasks/B03.md)
 - **暫時送不出去**。B 在 `EAGAIN` 時保留整筆，等可寫再試。同一通道只替換允許合併的未送 SNAPSHOT，新快照排在既有可靠回覆後面。B 用真 socket 驗證恢復讀取後的內容與順序。
 - **可靠訊息放不下**。例如 Room 已替新玩家保留名額，卻連 `WELCOME` 都排不進去。B 回報 `IPC_QUEUE_FULL`，C 在 B04 關閉該資料通道並呼叫 `room_on_worker_lost()`，移除這個 Worker 的玩家與預留名額。B 的 Worker 停止接新連線並清理自己管理的 Client。請 C 確認可接受同一 Worker 上原有玩家也斷線的代價，並驗證重複 EOF 只清理一次。
+- **反方向與單一慢玩家**。Worker 送往 Room 的可靠訊息（包括 `CLIENT_GONE`）若無法入列，Worker 關閉自己的資料通道，Room 收到 EOF 後依同一路徑清理。若只有某玩家的 TCP 待送佇列滿，僅關閉該玩家並依加入狀態通知 Room。兩端都要驗證同一 Worker 的其他玩家在單一慢玩家測試中仍能收到回覆。
+- **邊界與錯誤**。允許剛好填滿上限，下一筆超限才拒絕。替換先扣舊快照再試算，失敗保留原佇列並回報 FULL，Room 依失效通道處理。B 檢查 Worker ID 與通道相符，收到截斷、非法 record 或無法恢復的 socket 錯誤時回報原因，由持有端關閉該通道。測試 256／257 則、剛好 256 KiB／再多一筆、替換後超額及跨 Worker 誤送。
 - **驗收分工**。B03 驗證滿載回報、截斷、EOF 與佇列上限。B04 驗證 Room 清理和其餘玩家狀態。其他 Worker 能否在程序退出後持續服務，依 B07 的整合測試判定。
 
 ### B01／B04｜Room 何時可接玩家（B、C）
 
 沿用 B01 已討論的啟動順序。B 提供控制訊息共用標頭與收送函式。收到 `GO` 後，B 建立 Logger 和 epoll，C 載入 WAD、地圖，檢查出生點數量，執行 `room_init()` 並將四條資料通道註冊到 epoll。全部成功才回 `READY`，任一步失敗先回 `FATAL` 再收尾。[B01 啟動交接](tasks/B01.md)
 
-建議以 `d_room_main(control, data[4], config, log)` 作為入口草案，由 B、C 在共用標頭定義參數型別並明列 epoll FD 如何傳入及由誰關閉。建議沿用 B01 的 `03 03` 提案回報 WAD、地圖或出生點檢查失敗，詳細原因寫入 Room 日誌。驗收時分別用正常設定和錯誤地圖啟動，核對 Master 收到的結果與程序回收。
+**入口提案**。B01 的 `child_main()` 已建立 epoll 並註冊控制端，建議把這個 FD 一併傳入。B 在共用啟動標頭維護控制 API，C 實作下列入口。B、C 各自編譯一個呼叫端與實作端，連結後測成功及中途失敗。
+
+```c
+int d_room_main(int control_fd, int epoll_fd, int data_fd[4],
+                const i_server_config_t *config, n_log_t *log);
+```
+
+| 資源或階段 | 建議分工與驗收 |
+| --- | --- |
+| 控制端、epoll、設定、Logger | C 在函式期間借用，沿用已註冊的控制端。B 的子程序外層負責最後關閉 FD 與 Logger。控制 EOF 時 C 停止新工作並返回，測試 Master 提早消失。 |
+| 4 個資料 FD | 陣列索引對應 Worker 0–3。入口接手資料端，C 逐一呼叫 B 的 `ipc_channel_init`，成功由 channel 接管，失敗由 C 關閉尚未移交的 FD。出錯或返回前移除事件監聽並關閉已建立的 channel。注入第 3 個初始化失敗，核對無重複關閉及 FD 殘留。 |
+| Room 設定 | C 將 `expected_players`、episode、map 帶入 `room_config_t`，用實際 WAD 計算 SHA-256，設 35 Hz 模擬、10 Hz 快照、預設 5 秒倒數。C 選定並記錄本局 `match_seed`。正式倒數前接 C07 的 `can_spawn_all`，無合法位置就留在大廳並記錄原因。 |
+| 就緒 | 保留兩個 byte 的 GO／READY／FATAL。Room 由 C 回報一次，Worker 由 B 在 listener 和 IPC 都能處理事件後回報。外層移除重複 READY。沿用 B01 的 3 秒啟動期限，地圖初始化失敗建議回 `03 03`。驗證錯誤地圖、逾時和子程序提早退出時 Master 回收程序，只有五個子程序都就緒才印出 `B01_READY`。 |
+
+### B02／B03／B04｜從加入到離開（B、C，A、D 驗證）
+
+B 負責 TCP 拆包、長度、版本、CRC、連線狀態與限流。C 在 B04 用共用 codec 解出 Body，檢查路由、session、房間階段及操作語意。每筆通過限流的 INPUT 按序送 Room，C 逐筆回 ACK 或 ERROR，只有實際模擬時才能合併同一 tick 的輸入。C 回覆沿用原 request ID，主動通知填 0。PING 由 Room 原樣回傳時間戳，讓 A、D 量到完整往返。
+
+建議 C 將 `ROOM_ACT_REPLY` 轉為同路由的 `TO_CLIENT`，將 `ROOM_ACT_BROADCAST` 轉為每個連通 Worker 一筆 `ROOM_BROADCAST`。C 使用 `ipc_channel_recv` 取得的資料須在接收 buffer 重用前處理或複製，送出時由 B 的 enqueue 複製。四條通道輪流處理，控制通知優先，接近下一個 tick 時讓出執行時間。B、C 壓滿一條通道，記錄其餘通道的回覆延遲、35 Hz tick 積欠與解除壓力後的恢復時間。
+
+| 情境 | B 與 C 的交接 | 對端應觀察到的結果 |
+| --- | --- | --- |
+| 加入 | B 在 accept 後 3 秒內完成 HELLO 驗證與入列，接著等 Room 回覆最多 2 秒。C 依收到的 `worker_id + connection_id + generation` 回覆，B 核對三欄後綁定 session 和 player ID。 | WELCOME 先進該連線 TCP 佇列，才納入廣播。已加入但尚未 READY 也會收到 ROOM_STATUS。 |
+| 中途斷線 | HELLO 已入列才在同一方向依序送一次 CLIENT_GONE。未知 session 填 0，C 依完整路由取消，已知時另核對 session。B 丟棄過期 WELCOME。 | 刻意延遲 WELCOME，斷線後重用同一 slot。新 generation 可加入，舊回覆與重複通知都不影響新玩家。 |
+| 拒絕與離開 | C 在大廳滿員回 ROOM_FULL，倒數或遊戲中回 MATCH_IN_PROGRESS，WAD 不符回 WAD_MISMATCH。終止連線的 ERROR 使用 `IPC_FLAG_CLOSE_AFTER_SEND`。B 保序排空並停止追加廣播。正常離開由 C 回 LEAVE_ACK 並移除玩家，B 排完 ACK 後關線。 | 正常可寫時，A、D 在 EOF 前能解出完整回覆。建議 B 對末筆回覆採入列起 2 秒固定期限，測短寫、不可寫及逾時，其他玩家繼續。 |
+| 準備與倒數 | C 依序交付 READY_ACK、ROOM_STATUS，所有預期玩家準備且可出生才倒數。倒數每秒更新，有人離線就回大廳並保留其餘玩家 READY。C 先送 MATCH_START 再送第一份遊戲快照。 | D 開窗和地圖就緒後送 READY，收到 READY_ACK 才印 `client_ready`。A、D 處理多次狀態更新，等補人和重新倒數後才送 INPUT。進入 RUNNING 後離線者移除，本局不補人，下一局重啟 Server。 |
+
+C 依序處理每次 `room_on_*` 或 `room_tick` 的輸出，先消費再重設 `room_out_t`。目前一次最多 8 個動作。建議把 `overflow` 視為 Room 內部錯誤，記錄當次事件並通知 Master 進入有界關閉。這種錯誤與單一 Worker 通道滿載的影響範圍不同。[Room 輸出結構](../../../../../linuxdoom-1.10/d_room.h) · [IPC 與路由規格](../../02_architecture_interfaces.md)
+
+### B03／C08／D04｜快照與事件如何對齊（全員）
+
+1. **C 提供資料，B 提供私有模板編碼入口**。C 送出包含每名玩家 `player_id`、`life_id` 和實際消費的 `last_processed_seq` 的資料。B 在 IPC 層重用既有序列化邏輯，建立 session 0、`self_id=65535` 的私有模板，逐通道填目標 Worker ID。公開 Body codec 會拒絕這個 self 值，需保留此檢查。B 先交付 C 可呼叫的入口、範例和測資。[公開驗證](../../../../../linuxdoom-1.10/n_proto_body.c) · [私有模板檢查](../../../../../linuxdoom-1.10/i_ipc.c)
+2. **B 依收件者填值**。Worker 依 player ID 查找對應紀錄，填 session、self ID 及該紀錄的 `last_processed_seq` 到 `self_last_processed_seq`，重算 CRC。建議缺少收件者紀錄時跳過該份快照並記錄異常。以兩個 Worker、不同 ID 和不同序號驗證各人收到自己的資料，且原模板保持完整。
+3. **C 匯出遊戲狀態，A、D 交叉驗證**。INPUT_ACK 表示已受理，實際套用進度看快照。C 在 C05／C06 接上死亡期間的拒絕狀態與重生，C08 以獨立的有界輸出處理事件和快照。命中事件送雙方，擊殺與重生建議全房廣播。A、D 依 `life_id` 和事件 ID 處理過期或重複事件，核對快照、血量、移除與重生。D 在 [PR #28](https://github.com/AndyGodManofRed/doom_network/pull/28) 提出本地呈現佇列滿時覆寫最舊事件並計數，請確認掉事件後畫面能依下一份快照恢復。B 的傳輸佇列只合併未送快照。
 
 ### B05｜每條連線的流量與等待時間（A、B、C、D）
+
+**優先聯測大廳等待**。基準版 A 的 `do_ready()` 等待 MATCH_START 時只收資料，定期 PING 排在開始遊戲後。若提早加入的人等了 2 秒，再加上預設 5 秒倒數，B05 的 6 秒無有效輸入期限可能先到。建議 A 從 WELCOME 起持續收送心跳，含等待其他執行緒、倒數取消與重新倒數。A、D 各測等待超過 6 秒仍能開始遊戲，再測持續收到狀態廣播但缺少有效 PONG 時能判定失聯。[A 的等待流程](../../../../../linuxdoom-1.10/n_loadgen.c) · [D 的網路執行緒](../../../../../linuxdoom-1.10/i_net.c)
+
+**回覆配對**。A、D 從請求完整送出起算一般回覆期限，按 session、request ID 與預期 opcode 配對，INPUT_ACK 另核對 input sequence。WELCOME 是新 session 的綁定點，拒絕加入的 ERROR 可使用 session 0。測試錯誤 ID、重複 ACK、延遲 PONG 與通知穿插。READY_ACK 到達後改等房間事件，A 的整場等待上限與個別請求期限分開記錄。
 
 | 情境 | 建議行為 | 誰負責驗證 |
 | --- | --- | --- |
@@ -49,6 +103,8 @@
 2. C 完成當前處理後停止新 tick 和快照，於第 1 秒截止前排空既有資料並收尾。A 停止 bot 並保存統計，D 顯示關閉提示並結束網路執行緒。A、D 都要測收到通知與直接收到 EOF 的路徑。
 3. B 在第 3 秒對殘留程序送 TERM，第 4 秒送 KILL，5 秒內完成回收與 Logger 關閉。建議退出碼為正常 0、設定或啟動失敗 2、Room 意外退出 3、強制 KILL 或內部失敗 4。B 與 A 核對啟動器判讀，驗證重複 Ctrl+C 後無殘留程序且 port 可重用。
 
+**控制與資料同時中斷**。建議 STOP 沿用架構提案，在獨立控制 FD 送 type 6、12-byte Body（原因、保留欄、同機 monotonic 絕對排空期限）。B 提供控制收送與固定測資，C 接 `room_on_stop()`。同輪先處理控制通知。若 Room 資料 EOF 先到，Worker 停止接收新業務，保留控制端與 TCP 可寫事件最多 1 秒。若收到 STOP 就沿用 Master 原期限，控制 EOF 或逾時就關閉連線並退出。B、C 交換事件順序驗 T20。另檢查 B01 子程序繼承的 SIGTERM 遮罩，驗證 TERM 能生效或依期限升級，並記錄實際退出原因。
+
 ### B07｜程序故障與統計（B、C，A、D 驗證連線結果）
 
 目前 C03 可依 Worker 清理玩家，B01 的 Master 遇到 Worker 退出仍會回收其他程序。建議 B07 依下表調整。[Master 退出路徑](../../../../../linuxdoom-1.10/i_server_startup.c) · [Room 清理函式](../../../../../linuxdoom-1.10/d_room.c)
@@ -63,7 +119,21 @@
 
 建議 B 在 `linuxdoom-1.10` 提供 `make client server loadgen lib`，產出 `linux/linuxxdoom`、`linux/doom-server`、`linux/doom-loadgen` 與 `linux/lib/libdnet.a`。C 列出無畫面引擎來源，B 以 `-std=gnu89 -DDOOM_HEADLESS` 編譯到建議目錄 `linux/server/headless/`，驗證 Server 可在無 DISPLAY 環境啟動。以上是正式建置目標，待整合後以乾淨重建驗收。
 
-A 的 launcher 沿用 `--client`、`--loadgen` 指定實際執行檔，D 沿用 `client_ready player_id=… session=…` 通知 A 啟動模擬玩家。先驗證 1 個圖形 Client 加 1 個 bot 在不同 Worker 經真 Room 互動，再依 10、50、100 人擴大，最後核對 1＋99 同房與共同 run ID。[啟動器](../../../../../linuxdoom-1.10/tools/run_1plus99.c) · [圖形端就緒訊息](../../../../../linuxdoom-1.10/d_net.c) · [交付與驗收](../../06_test_delivery.md)
+1. **同版建置**。B 彙整四人已整合的 commit、實際建置命令、WAD SHA-256、地圖、設定、執行檔及日誌目錄。A 提供 loadgen 與 launcher 的來源和依賴，建議 B 另提供 `make launcher` 產出 `linux/run-1plus99`。D 提供 X11、顯示環境和 Client 參數。B 保留原單機建置並測試啟動。
+2. **地圖一致**。以 E1M1 為共同基準。依 [PR #27](https://github.com/AndyGodManofRed/doom_network/pull/27) 提案，C 在 Room 載圖前啟用固定規則，D 在相同規則下產生 MAPSUMMARY。雙方比對摘要、地圖與 WAD，任一不符就停止使用該版展示。另測錯誤 WAD 連線被拒。
+3. **同一批次**。測試人員先指定唯一 `DNET_RUN_ID`，分別傳給外部 Server 與 launcher。基準版 launcher 會另產 ID 並覆寫環境，A 的 [PR #22](https://github.com/AndyGodManofRed/doom_network/pull/22) 已提出沿用外部值。整合時核對 Server、Room、各 Worker、launcher、loadgen 與圖形端日誌能依同一 ID 查到。各角色依[Logging 規格](../../11_logging.md)驗證欄位、掉筆與關閉。
+4. **啟動順序**。B 先以 `--workers 4 --expected-players N --episode 1 --map 1` 和約定的 `--listen`、`--port`、`--wad` 啟動 Server。A 等待 Master 的 `B01_READY`，以 `--client`、`--loadgen`、`--host`、`--port`、`--wad`、`--bots` 啟動 launcher。D 印出 `client_ready player_id=… session=…` 後才啟動 N−1 個 bot。建議沿用 launcher 等畫面 60 秒、等 bot 加入 30 秒，任一步失敗只清理 A 啟動的子程序，由 B 負責 Server 收尾。[啟動器](../../../../../linuxdoom-1.10/tools/run_1plus99.c) · [圖形端就緒訊息](../../../../../linuxdoom-1.10/d_net.c)
+
+### 共同驗收順序與失敗處理
+
+| 順序 | 主責與情境 | 可交付的證據 |
+| --- | --- | --- |
+| 1．建置與介面 | B 跑既有 `make test-ipc-records test-proto test-common test-server-config test-server-startup test-logger test-mock-server`，C 跑 `bash tests/c03_room_smoke.sh`，A 跑 `bash tests/d06_launcher_smoke.sh`，D 跑 `bash tests/d03_smoke.sh`。B03 補真 socket 與 sanitizer，B02 補假 Room 往返。 | 從 `linuxdoom-1.10` 執行，記錄各命令、退出碼、使用的對端。各批依 T01–T03、T15–T17、T19 驗證。 |
+| 2．兩人真 Room | B、C 設 N=2，A 的 launcher 啟動 D 的圖形端和 1 個 bot。測加入、取消倒數、補人、開始遊戲、輸入與回覆、雙向互動、角色移除及重生。 | T04、T05、T07–T09。保存六程序 PID、兩名玩家的 Worker ID、session 與快照。共用 listener 不保證兩人分屬不同 Worker，若落在同一個，另以受控測試連線取得跨 Worker 證據。 |
+| 3．異常路徑 | B、C 依 T11–T14、T20 注入慢讀、半包、無進展、程序退出與重複關閉。A、D 核對未受影響的連線。 | 保存原因、受影響 session、佇列峰值、持續回覆與快照、關閉耗時及 port 重用結果。 |
+| 4．擴大人數 | 全員依 10、50、100 人逐級驗證。A 另跑 100 bot 的同步 connect 和同步 HELLO。正式展示用 1＋99。 | T06、T10。100 bot 暖機 10 秒、量測至少 300 秒，記錄真實發送窗口與頻率。1＋99 核對 100 個不同 session、雙向資料、Room tick 和圖形結果。 |
+
+每次聯測留下「commit、環境、命令、run ID、預期、實際、日誌位置、負責人」。任一步失敗，先用相同版本重現並定位到第一個不符合預期的交接點，由該模組主責修正、對端重跑。修正涉及共享契約時同步規格、測資與使用端。四人另依 T18 完成原碼導讀。完整判定依[測試矩陣](../../06_test_delivery.md)。
 
 ### 報告前的共同安排（提案）
 
