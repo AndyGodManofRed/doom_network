@@ -648,6 +648,32 @@ static boolean	client_tcpsource;
 // down, and all carry a button bit protocol v1 does not have.
 static int	client_inputburst = 1;
 
+// D03: joining a real room. Main thread only.
+static boolean	client_levelsent;	// the network thread may send READY
+// Test only (-connect_readydelay N): hold READY back for N more tics,
+// as a window that is slow to appear would.
+static int	client_holdready;
+static int	client_selfid = -1;	// player_id of WELCOME
+static unsigned	client_session;
+static boolean	client_matchstarted;
+static i_netroom_t	client_room;	// newest ROOM_STATUS
+static boolean	client_roomknown;
+static int	client_roomsecs;	// countdown as shown, whole seconds
+static boolean	client_roomcancelled;	// the last countdown was called off
+static boolean	client_roompending;	// lobby counts changed, not shown
+// I_GetTime values: real time, the tic counter stalls while frames are slow
+static int	client_roomtime;	// when the last status line was written
+static int	client_roomhudtime;	// when the HUD line was last posted
+static char	client_roommsg[80];	// players[].message points here
+static struct
+{
+    int		camera;			// player the view is on, -1 = unset
+    int		camerarefused;
+    int		readyline;
+    int		roomlines;
+    int		cancels;
+} client_join = { -1, 0, 0, 0, 0 };
+
 #define CLIENT_END_TICLIMIT	0
 #define CLIENT_END_SIGNAL	1
 #define CLIENT_END_LINKDOWN	2
@@ -1135,6 +1161,24 @@ static void D_ClientFinish (int reason)
 		    ns.tcp_input_max_per_sec, ns.tcp_acks, ns.tcp_pings,
 		    ns.tcp_pongs, ns.tcp_rtt_us, ns.tcp_would_block,
 		    ns.tcp_partial_writes, ns.tcp_bytes_out);
+	if (client_tcpsource)
+	{
+	    printf ("d03 summary: player_id=%d session=%u camera=%d"
+		    " camera_refused=%d level_ready=%d ready_sent=%d"
+		    " ready_wait_ms=%ld ready_flush_ms=%ld"
+		    " pings_before_ready=%lu"
+		    " ready_line=%d match_started=%d room_phase=%d"
+		    " room_lines=%d countdown_cancels=%d\n",
+		    client_selfid, client_session, client_join.camera,
+		    client_join.camerarefused, client_levelsent,
+		    ns.tcp_ready_sent, ns.tcp_ready_wait_ms,
+		    ns.tcp_ready_flush_ms,
+		    ns.tcp_pings_joined, client_join.readyline,
+		    client_matchstarted,
+		    client_roomknown ? client_room.phase : -1,
+		    client_join.roomlines, client_join.cancels);
+	    printf ("d03 room: %s\n", client_roommsg);
+	}
     }
     // stdout may be a pipe (the launcher): do not leave this buffered.
     fflush (stdout);
@@ -1144,6 +1188,129 @@ static void D_ClientFinish (int reason)
     exit (D_ClientEndIsFailure (reason) ? 3 : 0);
 }
 
+
+
+//
+// D03: the view follows the slot the room gave us. Called on the main
+// thread with the level loaded. A slot without a player object here
+// (MAXPLAYERS is 100 since C04, but only the players of the loaded level
+// have one; adding the others is D04) must not become consoleplayer:
+// the renderer and the status bar dereference
+// players[consoleplayer].mo.
+//
+static void D_ClientCamera (int id)
+{
+    if (id < 0 || id >= MAXPLAYERS || !playeringame[id] || !players[id].mo)
+    {
+	client_join.camerarefused++;
+	printf ("D_ClientCamera: player_id %d has no player object in"
+		" this build, the view stays on player %d\n",
+		id, consoleplayer);
+	return;
+    }
+
+    if (id != consoleplayer)
+    {
+	consoleplayer = displayplayer = id;
+	// Both keep a pointer to players[consoleplayer].
+	ST_Start ();
+	HU_Start ();
+    }
+    client_join.camera = id;
+    printf ("D_ClientCamera: view on player %d\n", id);
+}
+
+// One status text, on the console and in the HUD message line.
+static void D_ClientRoomSay (boolean console)
+{
+    if (console)
+    {
+	printf ("D_ClientRoom: %s\n", client_roommsg);
+	client_join.roomlines++;
+	client_roomtime = I_GetTime ();
+    }
+    players[consoleplayer].message = client_roommsg;
+    client_roomhudtime = I_GetTime ();
+}
+
+static void D_ClientRoomText (void)
+{
+    if (client_room.phase == I_NETROOM_COUNTDOWN)
+	sprintf (client_roommsg, "MATCH STARTS IN %d", client_roomsecs);
+    else if (client_room.phase == I_NETROOM_LOBBY)
+	sprintf (client_roommsg, "%sLOBBY %d/%d JOINED, %d READY",
+		 client_roomcancelled ? "COUNTDOWN CANCELLED - " : "",
+		 client_room.joined & 0xffff, client_room.expected & 0xffff,
+		 client_room.ready & 0xffff);
+    else
+	sprintf (client_roommsg, "ROOM PHASE %d", client_room.phase & 0xffff);
+}
+
+//
+// D03: lobby and countdown display. The room sends the remaining time;
+// it is rounded up to whole seconds and never counted down locally, so
+// a cancelled countdown simply stops. A new line is written when the
+// phase or the second changes. Lobby counts alone change in bursts (a
+// hundred players joining), so those are shown at most once a second.
+//
+static void D_ClientRoomTic (void)
+{
+    i_netroom_t	r;
+    int		secs;
+    boolean	changed;
+
+    if (client_matchstarted)
+	return;
+
+    if (I_NetClientGetRoom (&r))
+    {
+	secs = 0;
+	if (r.phase == I_NETROOM_COUNTDOWN)
+	    secs = (int)((r.countdown_ms + 999)/1000);
+
+	changed = !client_roomknown || r.phase != client_room.phase
+	    || secs != client_roomsecs;
+	if (client_roomknown && r.phase != client_room.phase)
+	{
+	    client_roomcancelled =
+		client_room.phase == I_NETROOM_COUNTDOWN
+		&& r.phase == I_NETROOM_LOBBY;
+	    if (client_roomcancelled)
+		client_join.cancels++;
+	}
+	if (r.joined != client_room.joined || r.ready != client_room.ready
+	    || r.expected != client_room.expected)
+	    client_roompending = true;
+
+	client_room = r;
+	client_roomsecs = secs;
+	client_roomknown = true;
+
+	if (changed)
+	{
+	    client_roompending = false;
+	    D_ClientRoomText ();
+	    D_ClientRoomSay (true);
+	    // Said once; later lobby lines are plain again.
+	    client_roomcancelled = false;
+	    return;
+	}
+    }
+
+    if (!client_roomknown)
+	return;
+
+    if (client_roompending
+	&& I_GetTime () - client_roomtime >= TICRATE)
+    {
+	client_roompending = false;
+	D_ClientRoomText ();
+	D_ClientRoomSay (true);
+    }
+    else if (I_GetTime () - client_roomhudtime >= 3*TICRATE)
+	// The HUD drops a message after four seconds: keep it up.
+	D_ClientRoomSay (false);
+}
 
 //
 // D_ClientThreadTic
@@ -1160,6 +1327,18 @@ D_ClientThreadTic
     int			i;
 
     memset (&msg, 0, sizeof(msg));
+
+    // D03: this runs only with the level loaded, and D_DoomLoop called
+    // I_InitGraphics, which waits for the window to be shown, before
+    // the first tic. From here a READY is honest.
+    if (client_tcpsource && !client_levelsent
+	&& client_stats.tics >= client_holdready)
+    {
+	client_levelsent = true;
+	I_NetClientLevelReady ();
+	printf ("D_ClientThreadTic: window shown and level loaded,"
+		" READY may be sent\n");
+    }
 
     if (!client_threadstarted && !client_tcpsource)
     {
@@ -1206,16 +1385,28 @@ D_ClientThreadTic
 	    break;
 
 	  case I_NETEV_WELCOME:
-	    printf ("D_ClientThreadTic: WELCOME, player_id %d, READY sent\n",
-		    ev.code);
+	    printf ("D_ClientThreadTic: WELCOME, player_id %d\n", ev.code);
+	    client_selfid = ev.code;
+	    client_session = ev.arg;
+	    D_ClientCamera (client_selfid);
 	    break;
 
 	  case I_NETEV_READY_ACK:
 	    printf ("D_ClientThreadTic: READY_ACK, waiting for the room\n");
+	    // The launcher (tools/run_1plus99.c) starts the bots when
+	    // a line of ours contains this word: joined, level loaded,
+	    // window shown, READY accepted. No other output may have it.
+	    printf ("client_ready player_id=%d session=%u\n",
+		    client_selfid, client_session);
+	    client_join.readyline++;
 	    break;
 
 	  case I_NETEV_MATCH_START:
 	    printf ("D_ClientThreadTic: MATCH_START, %d players\n", ev.code);
+	    client_matchstarted = true;
+	    sprintf (client_roommsg, "MATCH START - %d PLAYERS",
+		     ev.code & 0xffff);
+	    D_ClientRoomSay (false);
 	    break;
 	}
     }
@@ -1229,6 +1420,9 @@ D_ClientThreadTic
 		" (event queue overflow)\n");
 	D_ClientFinish (CLIENT_END_OVERFLOW);
     }
+
+    if (client_tcpsource)
+	D_ClientRoomTic ();
 
     if (!I_NetClientGetSnapshot (snap))
 	return false;
@@ -1401,6 +1595,12 @@ static void D_ClientStartTcp (const char* host, int port)
 	client_inputburst = atoi (myargv[p+1]);
     if (client_inputburst < 1 || client_inputburst > 16)
 	client_inputburst = 1;
+
+    p = M_CheckParm ("-connect_readydelay");
+    if (p && p < myargc-1)
+	client_holdready = atoi (myargv[p+1]);
+    if (client_holdready < 0)
+	client_holdready = 0;
 
     // Same start as D01: load E1M1 directly, two player objects, no
     // monsters. More than two players is D04.
