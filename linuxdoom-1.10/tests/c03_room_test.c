@@ -333,12 +333,19 @@ static void test_bad_timing (void)
     CHECK (error_code () == DNET_ERROR_SESSION_MISMATCH && find (DNET_OP_ERROR)->close_after);
 
     s[0] = join (route (0, 1), NULL);
-    /* HELLO again on the same connection */
+    /* HELLO again on the same connection: the error carries its session */
     send_hello (route (0, 1), 0, good_wad);
     CHECK (error_code () == DNET_ERROR_BAD_STATE && room.joined == 1);
-    /* HELLO with a non-zero session */
+    CHECK (find (DNET_OP_ERROR) && find (DNET_OP_ERROR)->session_id == s[0]);
+    /* the same with a non-zero session: closed, still with its session */
+    send_hello (route (0, 1), s[0], good_wad);
+    CHECK (error_code () == DNET_ERROR_SESSION_MISMATCH && room.joined == 1);
+    CHECK (find (DNET_OP_ERROR) && find (DNET_OP_ERROR)->session_id == s[0]
+	   && find (DNET_OP_ERROR)->close_after);
+    /* HELLO with a non-zero session on an unbound connection: session 0 */
     send_hello (route (0, 9), 5, good_wad);
     CHECK (error_code () == DNET_ERROR_SESSION_MISMATCH && room.joined == 1);
+    CHECK (find (DNET_OP_ERROR) && find (DNET_OP_ERROR)->session_id == 0);
     /* INPUT in LOBBY */
     send_input (route (0, 1), s[0], 1);
     CHECK (error_code () == DNET_ERROR_BAD_STATE);
@@ -442,6 +449,19 @@ static void test_waiting_spawn (void)
     spawn_ok = true;
     tick (T0, 2);
     CHECK (room.phase == DNET_PHASE_COUNTDOWN && !room.waiting_spawn);
+
+    /* a player leaves while the room waits for starts: it now waits
+     * for a player, so the old reason is dropped */
+    setup (2, true);
+    fill_ready (2, s);
+    spawn_ok = false;
+    tick (T0, 1);
+    CHECK (room.waiting_spawn);
+    send_simple (route (1, 2), DNET_OP_LEAVE, s[1]);
+    CHECK (find (DNET_OP_LEAVE_ACK) != NULL && room.joined == 1);
+    tick (T0, 2);
+    CHECK (room.phase == DNET_PHASE_LOBBY && !room.waiting_spawn);
+    spawn_ok = true;
 }
 
 /* 14: STOP; PING still works */

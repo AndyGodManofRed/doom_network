@@ -208,18 +208,24 @@ room_on_join
     room_slot_t*	s;
     room_action_t*	a;
     uint32_t		session;
+    uint32_t		bound;
     size_t		len;
     int			id;
 
+    // A connection that already joined keeps its session: errors on it
+    // carry that session, like every other reply on a bound connection.
+    id = R_FindRoute (room, route);
+    bound = id >= 0 ? room->slot[id].session_id : 0;
+
     if (header->session_id != 0)
     {
-	R_Error (out, route, header, 0, DNET_ERROR_SESSION_MISMATCH, true,
+	R_Error (out, route, header, bound, DNET_ERROR_SESSION_MISMATCH, true,
 		 "HELLO must use session 0");
 	return;
     }
-    if (R_FindRoute (room, route) >= 0)
+    if (id >= 0)
     {
-	R_Error (out, route, header, 0, DNET_ERROR_BAD_STATE, false,
+	R_Error (out, route, header, bound, DNET_ERROR_BAD_STATE, false,
 		 "already joined");
 	return;
     }
@@ -478,7 +484,11 @@ room_tick
       case DNET_PHASE_LOBBY:
 	if (room->joined != room->cfg.expected
 	    || room->ready != room->cfg.expected)
+	{
+	    // waiting for players, not for starts: drop an older reason
+	    room->waiting_spawn = false;
 	    return;
+	}
 	// every player must have a legal start before the countdown;
 	// otherwise wait in LOBBY rather than start on top of each other
 	if (room->cfg.can_spawn_all
