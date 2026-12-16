@@ -253,6 +253,10 @@ extern fixed_t		bmaporgx;
 extern fixed_t		bmaporgy;	// origin of block map
 extern mobj_t**		blocklinks;	// for thing chains
 
+// C02: the current level was loaded with fixedrules (P_SetupLevel
+// decides once per level; P_SpawnMapThing reads it).
+extern boolean		fixedlevel;
+
 
 
 //

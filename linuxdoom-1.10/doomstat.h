@@ -50,6 +50,11 @@ extern  boolean	nomonsters;	// checkparm of -nomonsters
 extern  boolean	respawnparm;	// checkparm of -respawn
 extern  boolean	fastparm;	// checkparm of -fast
 
+// C02: load levels with the fixed network rules (no things but
+// starts, manual doors open, switches/lifts/exits/damage floors off).
+// Set by -fixedrules, or by the Room / network client before loading.
+extern  boolean	fixedrules;
+
 extern  boolean	devparm;	// DEBUG: launched with -devparm
 
 

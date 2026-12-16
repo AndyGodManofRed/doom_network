@@ -1634,6 +1634,7 @@ void G_DoPlayDemo (void)
 { 
     skill_t skill; 
     int             i, episode, map; 
+    boolean         savedfixedrules;
 	 
     gameaction = ga_nothing; 
     demobuffer = demo_p = W_CacheLumpName (defdemoname, PU_STATIC); 
@@ -1665,7 +1666,13 @@ void G_DoPlayDemo (void)
 
     // don't spend a lot of time in loadlevel 
     precache = false;
+    // C02: a demo replays the original rules (its header has no
+    // fixedrules flag). G_InitNew clears demoplayback before it loads
+    // the level, so P_SetupLevel cannot tell; switch the rules off here.
+    savedfixedrules = fixedrules;
+    fixedrules = false;
     G_InitNew (skill, episode, map); 
+    fixedrules = savedfixedrules;
     precache = true; 
 
     usergame = false; 
