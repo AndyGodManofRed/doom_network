@@ -42,6 +42,12 @@ cd "$DOOMDIR" || exit 1
 mkdir -p "$OUT"
 rm -f "$OUT/c04_build.log"
 
+# i_net.c calls the shared libdnet (since PR #19), so build it first.
+DNET_LIB="$DOOMDIR/linux/lib/libdnet.a"
+echo "== build libdnet.a (make lib)"
+make -s lib >>"$OUT/c04_build.log" 2>&1 && [ -f "$DNET_LIB" ] \
+    || { echo "make lib failed (see $OUT/c04_build.log)"; exit 1; }
+
 # Source list = the original Makefile OBJS plus i_main, with the X11
 # video and sound device code replaced by i_headless.c (as in C01).
 srcs=$(sed -n 's/^[[:space:]]*\$(O)\/\([a-z0-9_]*\)\.o.*/\1/p' Makefile \
@@ -55,7 +61,8 @@ for s in $srcs; do
         || { echo "compile failed: $s.c (see $OUT/c04_build.log)"; exit 1; }
     objs="$objs $OUT/$s.o"
 done
-gcc -o "$BIN" $objs -lm 2>>"$OUT/c04_build.log" \
+# objects first, then the archive and the libraries it needs
+gcc -o "$BIN" $objs "$DNET_LIB" -lm -lcrypto -pthread 2>>"$OUT/c04_build.log" \
     || { echo "link failed (see $OUT/c04_build.log)"; exit 1; }
 echo "built $BIN"
 
