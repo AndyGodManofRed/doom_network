@@ -55,7 +55,7 @@
 | D01 | 假快照驅動兩名玩家 | 無 | `d_net.c`、`d_net.h` | T17；T15 的圖形半邊 | 凍結前已合併（PR #4），任務檔未建立 |
 | D02 階段 a | 網路執行緒與有界佇列骨架 | D01 | `i_netq.h`、`i_net.*`、`d_net.c` | T17；D02 驗收的執行緒部分 | [D02](tasks/D02.md) |
 | D02 階段 b | 真實 TCP 與 codec 串接。進度（2026-12-14）：plan v1 已核准並實作（`d@4e21539`，本機、未推送）；本機替身驗收完成；已對 PR #18 的 A07 假 Server 實測互通；待推送、審查與導讀 | 階段 a；B 的 A03 最小庫（已合併）、A07 假 Server（PR #18，未合併）、Makefile `-pthread`（已合併） | `i_net.*`、`d_net.c`、`tests/d02_tcp_*` | T02 的 Client 用法、T12 正常流量 | [D02](tasks/D02.md) 的「D02b 修訂版」 |
-| D03 | WELCOME／READY／START、相機、INPUT、`-connect`。進度（2026-12-15）：已實作並本機 commit（基準 `main-dev@dd82c3a`，未推送）；替身、A07 假 Server 與啟動器驗證完成；真 Room、畫面 HUD 目視、審查與導讀未完成 | D02（已合併）；C 的 B04（未交付） | `i_net.*`、`d_net.c`、`tests/d02_tcp_stub.c`、`tests/d03_smoke.sh` | T15、T16（T16 的地圖摘要等 C02） | [D03](tasks/D03.md) |
+| D03 | WELCOME／READY／START、相機、INPUT、`-connect`。進度（2026-12-16）：已實作（基準 `main-dev@dd82c3a`），PR #25 審查中，第 1 輪審查修復（READY 送出與 READY_ACK 分段計時）已實作與本機驗證（`d32bc34`），等 B 重新審查；替身、A07 假 Server 與啟動器驗證完成；真 Room、畫面 HUD 目視與導讀未完成 | D02（已合併）；C 的 B04（未交付） | `i_net.*`、`d_net.c`、`tests/d02_tcp_stub.c`、`tests/d03_smoke.sh` | T15、T16（T16 的地圖摘要等 C02） | [D03](tasks/D03.md) |
 | D04 | 真快照套用、玩家增減、life_id、姿態、HUD、手槍 | D03；C 的 C08、C04 | `d_net.c`、HUD、`r_*` | T09、T16 | 待建立 |
 | D05 | 顯示上限、屍體清理、百人視角、FPS | D04；C 的 C07 | `r_*`、`i_video.c` | T10 的圖形指標 | 待建立 |
 | D07 | 圖形文件與截圖、`client_ready` 與失聯 log、與 A 啟動器對接 | A 的 D06、A06；B 的 B06、A03 logger | D 端 Logging、文件 | T19 的 D 端、T18 | 待建立 |
