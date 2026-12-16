@@ -1,6 +1,6 @@
 # B 接續工作與跨組確認
 
-2026-12-17 核對 GitHub，`main-dev` 位於 `c9cad7c`。B01 啟動批次（#21）、B03 標頭與固定測資（#23）、C03 房間狀態機（#24）和 D03 READY／倒數接線（#25）已合併。**B 的下一步仍是 B03 正式 IPC 傳輸。** 容量與滿載規則在 Draft PR #29，已提出審查請求，查詢時尚無留言或審查回覆。以下記錄開工順序與交接檢查點，正式任務狀態由任務板維護人更新。[B01 交接](tasks/B01.md) · [B03 任務紀錄](tasks/B03.md) · [Draft PR #29](https://github.com/AndyGodManofRed/doom_network/pull/29) · [任務板](../../08_decisions_tasks.md)
+2026-12-17 核對 GitHub，`main-dev` 位於 `c9cad7c`。B01 啟動批次（#21）、B03 標頭與固定測資（#23）、C03 房間狀態機（#24）和 D03 READY／倒數接線（#25）已合併。**B 的下一步仍是 B03 正式 IPC 傳輸。** B03 的量測與容量提案見任務紀錄，請在 Draft PR #30 一併回覆下方六項問題。以下記錄開工順序與交接檢查點，正式任務狀態由任務板維護人更新。[B01 交接](tasks/B01.md) · [B03 任務紀錄](tasks/B03.md) · [Draft PR #30](https://github.com/AndyGodManofRed/doom_network/pull/30) · [任務板](../../08_decisions_tasks.md)
 
 與下一次整合相關的開放 PR 包括 A 的 loadgen／launcher Logging（[#22](https://github.com/AndyGodManofRed/doom_network/pull/22)）、C 的 E1M1 固定世界規則與 T16 摘要（[#27](https://github.com/AndyGodManofRed/doom_network/pull/27)），以及 D 的遠端玩家、戰鬥事件與 HUD（[#28](https://github.com/AndyGodManofRed/doom_network/pull/28)）。安排共同測試時，應列明實際使用的 commit 和各模組驗收結果。
 
@@ -17,7 +17,7 @@
 
 ## 跨組提案與驗收方式（待確認）
 
-以下以 `main-dev@c9cad7c` 為原碼基準。v1 已規定的封包與時限沿用[公開協定](../../03_protocol_v1.md)。下表列出這次要一起決定的實作方式。B03 容量與滿載規則回覆在 [PR #29](https://github.com/AndyGodManofRed/doom_network/pull/29)，其他項目回覆在 [PR #30](https://github.com/AndyGodManofRed/doom_network/pull/30)。共享契約由團隊指定的架構負責人核准，並把結論與審查連結補入[決策紀錄](../../08_decisions_tasks.md)。
+以下以 `main-dev@c9cad7c` 為原碼基準。v1 已規定的封包與時限沿用[公開協定](../../03_protocol_v1.md)。下表列出這次要一起決定的實作方式。六項提案統一回覆在 [PR #30](https://github.com/AndyGodManofRed/doom_network/pull/30)。共享契約由團隊指定的架構負責人核准，並把結論與審查連結補入[決策紀錄](../../08_decisions_tasks.md)。
 
 ### 請各主責逐項回覆
 
@@ -25,7 +25,7 @@
 
 | 編號與時點 | 請誰回覆 | 要決定的事情 | 回覆與證據 |
 | --- | --- | --- | --- |
-| 1．B03 傳輸前 | B、C | 每方向 256 則／256 KiB、快照替換、可靠訊息滿載及雙向 EOF 處理能否採用？ | 待回覆，見 #29 |
+| 1．B03 傳輸前 | B、C | 每方向 256 則／256 KiB、快照替換、可靠訊息滿載及雙向 EOF 處理能否採用？ | 待回覆，見 [B03 量測與提案](tasks/B03.md) |
 | 2．B02／B04 接線前 | B、C | 是否採用下列 FD 交接、控制訊息、加入取消、拒絕後關線與回覆順序？C03 的輸出如何交給 B？ | 待回覆 |
 | 3．接入 B05 前 | A、B、C、D | 能否在大廳及倒數維持心跳、按請求配對回覆，並通過延遲開始與正常尖峰測試？ | 待回覆 |
 | 4．B03 廣播與 C08 前 | B、C、D，A 驗證 | B 提供私有快照編碼入口，C 提供玩家資料與事件，A、D 核對各自收到的內容。是否接受下列欄位、順序和溢位處理？ | 待回覆 |
