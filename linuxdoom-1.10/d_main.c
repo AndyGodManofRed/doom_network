@@ -102,6 +102,7 @@ boolean		devparm;	// started game with -devparm
 boolean         nomonsters;	// checkparm of -nomonsters
 boolean         respawnparm;	// checkparm of -respawn
 boolean         fastparm;	// checkparm of -fast
+boolean         fixedrules;	// C02: checkparm of -fixedrules
 
 boolean         drone;
 
@@ -434,6 +435,128 @@ static void D_HeadlessPlayerReport (void)
 	    in_game, spawned, bad_flags, bad_color, stacked);
 }
 
+// C02: from p_local.h, which d_main.c cannot include: p_spec.h names
+// two door types open and close, which clash with <fcntl.h>/<unistd.h>.
+extern fixed_t	tmfloorz;
+extern fixed_t	tmceilingz;
+boolean P_CheckPosition (mobj_t* thing, fixed_t x, fixed_t y);
+boolean P_TeleportMove (mobj_t* thing, fixed_t x, fixed_t y);
+
+//
+// D_HeadlessFits (task C02)
+//  Could the body mo stand at (x,y)? Uses the engine's own tests:
+//  1. the point is inside the map: not on the back side of any wall seg
+//     of its subsector (behind a wall is the void outside the map);
+//  2. P_CheckPosition: no wall, blocking line or other thing is in the
+//     way of the body's box;
+//  3. the opening there is at least as tall as the body.
+//
+static boolean D_HeadlessFits (mobj_t* mo, fixed_t x, fixed_t y)
+{
+    subsector_t*	ss;
+    seg_t*		seg;
+    long long		dx, dy, px, py;
+    int			i;
+
+    ss = R_PointInSubsector (x, y);
+    for (i=0, seg=&segs[ss->firstline] ; i<ss->numlines ; i++, seg++)
+    {
+	// Cross product in map units: > 0 means left of the seg, which is
+	// its back side (the subsector is on the right, the front side).
+	dx = (seg->v2->x - seg->v1->x) >> FRACBITS;
+	dy = (seg->v2->y - seg->v1->y) >> FRACBITS;
+	px = (x - seg->v1->x) >> FRACBITS;
+	py = (y - seg->v1->y) >> FRACBITS;
+	if (dx*py - dy*px > 0)
+	    return false;
+    }
+    if (!P_CheckPosition (mo, x, y))
+	return false;
+    return tmceilingz - tmfloorz >= mo->height;
+}
+
+//
+// D_HeadlessSpawnGrid (task C02)
+//  -headless_spawngrid S: try every point of an S-unit grid over the map
+//  with player 0's body and print how many points it fits at, in total
+//  and per sector. Run it alone (one player) with -fixedrules: other
+//  bodies would block points too. An estimate for C07's spawn planning;
+//  it does not check that a point can be reached from the others.
+//
+static void D_HeadlessSpawnGrid (void)
+{
+    mobj_t*	mo = players[0].mo;
+    int*	count;
+    int		p, step, i, points = 0, fits = 0;
+    fixed_t	minx, miny, maxx, maxy, x, y;
+
+    p = M_CheckParm ("-headless_spawngrid");
+    if (!p || p >= myargc-1 || !mo)
+	return;
+    step = atoi (myargv[p+1]);
+    if (step < 1)
+	I_Error ("-headless_spawngrid needs a spacing >= 1, got %s",
+		 myargv[p+1]);
+
+    minx = maxx = vertexes[0].x;
+    miny = maxy = vertexes[0].y;
+    for (i=1 ; i<numvertexes ; i++)
+    {
+	if (vertexes[i].x < minx) minx = vertexes[i].x;
+	if (vertexes[i].x > maxx) maxx = vertexes[i].x;
+	if (vertexes[i].y < miny) miny = vertexes[i].y;
+	if (vertexes[i].y > maxy) maxy = vertexes[i].y;
+    }
+
+    count = calloc (numsectors, sizeof(*count));
+    if (!count)
+	I_Error ("-headless_spawngrid: out of memory");
+
+    // Points start half a step in from the map's lowest corner.
+    for (x = minx + (step << FRACBITS)/2 ; x < maxx ; x += step << FRACBITS)
+	for (y = miny + (step << FRACBITS)/2 ; y < maxy ; y += step << FRACBITS)
+	{
+	    points++;
+	    if (!D_HeadlessFits (mo, x, y))
+		continue;
+	    fits++;
+	    count[R_PointInSubsector (x, y)->sector - sectors]++;
+	}
+
+    printf ("headless spawngrid: spacing=%d points=%d fits=%d\n",
+	    step, points, fits);
+    for (i=0 ; i<numsectors ; i++)
+	if (count[i])
+	    printf ("spawngrid sector=%d fits=%d\n", i, count[i]);
+    free (count);
+}
+
+//
+// D_HeadlessPlace (task C02)
+//  -headless_place X Y: move player 0's body to (X,Y) on the floor before
+//  the first tic, and print whether a body fits there. Used to check
+//  that doors stay open and damage floors no longer hurt.
+//  Returns true when it moved the body.
+//
+static boolean D_HeadlessPlace (void)
+{
+    mobj_t*	mo = players[0].mo;
+    int		p;
+
+    p = M_CheckParm ("-headless_place");
+    if (!p || p >= myargc-2 || !mo)
+	return false;
+
+    P_TeleportMove (mo, atoi (myargv[p+1]) << FRACBITS,
+		    atoi (myargv[p+2]) << FRACBITS);
+    mo->z = mo->floorz;
+    printf ("headless place: x=%d y=%d sector=%d fits=%d\n",
+	    mo->x >> FRACBITS, mo->y >> FRACBITS,
+	    (int)(mo->subsector->sector - sectors),
+	    D_HeadlessFits (mo, mo->x, mo->y));
+    return true;
+}
+
 static void D_HeadlessLoop (void)
 {
     const long long	tic_ns = 1000000000LL / TICRATE;
@@ -444,6 +567,7 @@ static void D_HeadlessLoop (void)
     int			report_tics = 0;
     int			late_tics = 0;
     int			buf, i, p;
+    boolean		placed;
 
     p = M_CheckParm ("-headless_tics");
     if (p && p < myargc-1)
@@ -461,6 +585,8 @@ static void D_HeadlessLoop (void)
 	    printf (" %d", i);
     printf (" tic_limit=%d\n", limit);
     D_HeadlessPlayerReport ();
+    D_HeadlessSpawnGrid ();		// C02 test hook
+    placed = D_HeadlessPlace ();	// C02 test hook
 
     start_ns = next_ns = report_ns = D_NowNs ();
 
@@ -526,6 +652,10 @@ static void D_HeadlessLoop (void)
 	    gametic * 1e9 / (double)(now - start_ns),
 	    gametic ? sum_ns / 1e6 / gametic : 0.0,
 	    max_ns / 1e6, late_tics, gamestate);
+    if (placed && players[0].mo)
+	printf ("headless player0: health=%d sector=%d\n",
+		players[0].health,
+		(int)(players[0].mo->subsector->sector - sectors));
     fflush (stdout);
 
     // Plain exit: I_Quit would also save ~/.doomrc, which a server must not do.
@@ -1000,6 +1130,7 @@ void D_DoomMain (void)
     nomonsters = M_CheckParm ("-nomonsters");
     respawnparm = M_CheckParm ("-respawn");
     fastparm = M_CheckParm ("-fast");
+    fixedrules = M_CheckParm ("-fixedrules");
     devparm = M_CheckParm ("-devparm");
     if (M_CheckParm ("-altdeath"))
 	deathmatch = 2;
