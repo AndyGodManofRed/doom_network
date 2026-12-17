@@ -52,7 +52,7 @@
 | RUNNING中玩家斷線後的房間行為 | 全員，C03前 | 確認其他玩家繼續、不補入，或改成結束／回LOBBY／允許補入 |
 | 多Worker的accept分配機制 | B、A，B01/B02前 | 在共享listen＋EPOLLEXCLUSIVE、SO_REUSEPORT、Master傳FD或Linux spike後選擇間定案 |
 | Master與子程序的啟動回報／控制通道 | B、C，B01控制介面凍結前 | 確認獨立控制FD的READY／FATAL格式與啟動逾時；STOP提案帶原因及同機monotonic排空期限。核對控制與資料EOF先後 |
-| IPC佇列的byte上限與最大record可送性 | B、C，B03前 | 除每方向256則外，以Linux spike決定byte cap；驗證65,556-byte `SOCK_SEQPACKET` record、socket buffer與`EMSGSIZE`行為後記錄ADR |
+| IPC佇列的byte上限與最大record可送性 | B、C，B03前 | 已完成 Linux spike，擬採每方向 256 則／256 KiB；量測與邊界案例見 [B03 任務紀錄](plans/B/tasks/B03.md)。待 B 核准 C 核對後的通道契約，並以正式 API 重跑 |
 | A01快照`pose_frame`對照 | B、C、D，A01介面凍結前 | 審protocol v1提案的合法序號、C匯出及D呈現，核對固定bytes與非法端點 |
 | B04加入取消、IPC EOF／queue-full隔離 | C、B，B03／B04 IPC介面凍結前 | 核對完整route、`CLIENT_GONE(session=0)`、FIFO及延遲WELCOME，確認可靠通知滿載時由EOF清理 |
 | B05限流與2秒request timeout | B提出，A／D審Client，C審Room，B05前 | 確認總frame／byte額度、PING、INPUT滾動上限、兩個IPC方向的無進展條件及Client的2秒請求表 |
@@ -119,3 +119,9 @@
 已依ADR20確認Logging仍由B實作與測試，將B04的Room端IPC接線與遊戲DTO轉換移交C；分工表已列出四人的Logging接入責任，並同步架構、依賴、測試與理解範圍。這是責任調整，不代表工作量已實測平衡；所有功能任務仍為TODO。
 
 已依ADR21加入固定分支、Agent人工確認及PR合併門檻，同步AGENTS、協作流程與PR範本。本批文件採使用者授權的main初始化提交／推送流程，實際commit與遠端結果以Git紀錄為準；前述「未commit／push」描述先前規劃修訂當時的狀態。其餘分支、遠端Issue／PR、branch protection與CI尚未建立，不宣稱功能任務已完成。
+
+## #30 決議補記（2026-12-17）
+
+- B 獲授權核准 B03 這一批傳輸契約，以 C 確認 Room 端行為為前提。首批限正式 IPC 資料通道與真 socket 驗收。每方向最多 256 則、256 KiB，允許恰好填滿；可靠訊息無法入列時同步回報 FULL，只替換可替換且未送出的快照。[C 的確認條件](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7789058633)
+- Worker 完整送出 LEAVE_ACK 後關閉該玩家 TCP；沿用 ADR25 的 ERROR 旗標契約。Room 運行中沿用 FATAL，加專用原因碼；控制 EOF 與子程序退出作為備援。C 待核對接法，B06 待驗只啟動一次關閉。
+- 依訊息用途分別定義期限，細節與公開協定修訂待 A、C、D 核對。圖形斷線提示移到[後續工作](future_work.md)。只有完整 1＋99 通過驗收才安排現場聯機展示。相關任務指派與正式狀態維持原有紀錄。[六項回覆與驗收](plans/B/cross_team_integration.md)

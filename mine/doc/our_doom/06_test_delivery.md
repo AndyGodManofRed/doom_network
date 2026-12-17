@@ -140,3 +140,7 @@ DISPLAY=:3 ./linuxdoom-1.10/linux/linuxxdoom -connect SERVER_IP -port 55029 -3
 9. Logging證據：B／C／D／A同一run的事件檔、欄位與filter設定、logger統計、跨程序關聯範例、故障與關閉測試。明確標註JSONL僅為本機日誌，不是替換網路二進位協定。
 
 每次執行輸出放 `artifacts/<run-id>`，不要提交大量原始dump。挑選去除個資且尺寸適當的證據到 `mine/doc/our_doom/evidence`，報告連回對應commit、命令與結果。截圖必須來自真實執行，不以mockup代替runtime證據。
+
+## #30 聯測證據與展示門檻
+
+先以同一 commit、WAD、E1M1 和 DNET_RUN_ID 驗證兩人跨 Worker，再做 10／50／100 人和 1＋99。記錄對端是替身還是真 Room。正式現場聯機須完整通過 1 個圖形 Client＋99 個 bot 的同房驗收，包括 100 個不同 session、開始遊戲、輸入與快照、雙向射擊和圖形結果。未通過時於報告列出已驗證成果與缺口。[跨組聯測](plans/B/cross_team_integration.md)

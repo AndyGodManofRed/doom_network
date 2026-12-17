@@ -39,7 +39,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | A03 | `libdnet.a`先交付codec／CRC／time／hash／sendq，再加入`n_log` | 最小庫用A02；logger可依穩定API獨立開發 | 三種consumer用同版archive，完整版本通過T19，庫無遊戲邏輯 |
 | A07 | 整合原Makefile與config；早期測試骨架、假Server fixture、正式client／server／loadgen targets分批交付 | 測試骨架用A01，假Server用A03最小庫，正式整合另需完整庫及各模組來源清單 | 假Server可獨立提供A／D互通。正式建置各target物件分離且可乾淨重建 |
 | B01 | Master、fork、監聽與設定、FD 擁有權 | 無 | Master＋4 Worker＋Room PID 可見，無不必要 FD 繼承 |
-| B02 | Worker accept／epoll、framing、連線狀態與假Room接線 | 連線表／event loop用B01、A02、A03 sendq、B03 IPC傳輸。假Room驗收另需B03指定連線回覆 | 至少兩個Worker以正式TCP codec與IPC往返。假Room可替換成真Room |
+| B02 | Worker accept／epoll、framing、連線狀態與假Room接線 | 連線表／event loop用B01、A02、A03 sendq、B03 IPC傳輸。假Room驗收另需B03指定連線回覆；Worker 完整送出 `LEAVE_ACK` 後才關閉該連線 | 至少兩個Worker以正式TCP codec與IPC往返。假Room可替換成真Room |
 | B03 | IPC標頭／傳輸、指定連線回覆、跨Worker廣播三批，含generation、斷線、session／self與CRC | 標頭用A01，傳輸用B01 socketpair規則，指定回覆用B02連線表，廣播用通過假Room往返的Worker | C先拿到可編譯的標頭與固定records。指定回覆驗舊generation／加入取消，最終驗廣播模板 |
 | B05 | 心跳、握手／frame timeout、per-connection流量限制、TCP／IPC背壓 | 早期timeout／queue slice：B02、B03、A03 time／sendq；最終真Room驗收：B04 | 3秒HELLO／frame、6秒活動、slowloris、持續超額與慢接收端只隔離正確範圍；同Worker其他Client與Room tick持續前進 |
 | B06 | SIGINT／SIGTERM、安全關閉、waitpid與IPC FD清理；主迴圈停止logger並排空 | 早期Master／stub child：B01至B03、A03 logger；最終：B04的STOP處理 | Server總5秒包含Client grace、logger最長2秒及TERM／KILL升級；重複signal仍無zombie、殘留FD且Port可重用 |
@@ -47,7 +47,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 
 ### B 接續工作與跨組確認
 
-B 的開工順序、各組待確認的提案、責任分工與驗收方式集中在[B 接續工作與跨組確認](plans/B/cross_team_integration.md)。
+[B 接續工作與跨組確認](plans/B/cross_team_integration.md)記錄 B03 分批交付、B04 固定測資與真 socket 的交接、B05 至 B07 驗收，以及 1＋99 現場展示門檻。
 
 ## C 的任務
 
