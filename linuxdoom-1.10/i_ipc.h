@@ -9,6 +9,8 @@
 #define IPC_MAX_RECORD_SIZE (IPC_HEADER_SIZE + IPC_MAX_PAYLOAD_SIZE)
 #define IPC_FLAG_CLOSE_AFTER_SEND 0x0001u
 #define IPC_WORKER_COUNT 4u
+#define IPC_MAX_QUEUED_MESSAGES 256u
+#define IPC_MAX_QUEUED_BYTES (256u * 1024u)
 
 typedef struct ipc_channel ipc_channel_t;
 
@@ -92,11 +94,19 @@ ipc_result_t ipc_encode(const ipc_message_view_t *message, uint8_t *dst,
 ipc_result_t ipc_decode(ipc_endpoint_role_t receiver_role, const uint8_t *record,
                         size_t record_len, ipc_message_view_t *out_message);
 
-/* Channel API for the transport batch.
- * Init takes ownership of owned_fd only on success. Recv borrows caller
- * storage as decode does. Enqueue copies the complete record. Replacement
- * applies only to an unsent ROOM_BROADCAST snapshot. out_errno may be NULL;
- * otherwise it is zero except with IPC_SYSERR. */
+/* Data channel for one Worker and one Room endpoint.
+ * Each endpoint's handle belongs to one event loop. Run all operations on
+ * that loop, including stats reads and close. Notify the owning loop from
+ * other threads instead of sharing the handle. Remove polling interest
+ * before closing the handle.
+ * Init takes ownership of the AF_UNIX/SOCK_SEQPACKET fd only on success.
+ * Both queue limits must be positive and at most IPC_MAX_QUEUED_*.
+ * Recv borrows caller storage and sets out_message only on IPC_OK. A record
+ * for a different Worker returns IPC_INVALID.
+ * Enqueue copies the complete record or returns IPC_QUEUE_FULL immediately.
+ * Replacement applies only to an unsent ROOM_BROADCAST snapshot queued
+ * with the replacement policy. out_errno may be NULL; otherwise it is zero
+ * except with IPC_SYSERR. */
 ipc_result_t ipc_channel_init(const ipc_channel_config_t *config, int owned_fd,
                               ipc_channel_t **out_channel, int *out_errno);
 ipc_result_t ipc_channel_recv(ipc_channel_t *channel, uint8_t *record_buffer,
@@ -104,7 +114,14 @@ ipc_result_t ipc_channel_recv(ipc_channel_t *channel, uint8_t *record_buffer,
                               int *out_errno);
 ipc_result_t ipc_channel_enqueue(ipc_channel_t *channel, const ipc_message_view_t *message,
                                  ipc_queue_policy_t policy, int *out_errno);
-/* Both budgets must be positive. IPC_OK may leave records queued. */
+/* Both budgets must be positive. A record is sent only if it fits the
+ * remaining budgets. Use IPC_MAX_RECORD_SIZE or more for byte_budget to
+ * guarantee that any valid head record can be attempted.
+ * IPC_OK may leave records queued. Check ipc_channel_has_pending().
+ * IPC_AGAIN keeps the whole head record queued. Retry flush when writable,
+ * without enqueuing the record again.
+ * On IPC_SYSERR, save the reported errno and have the owning loop tear down
+ * the channel. A queued head record does not make this error retryable. */
 ipc_result_t ipc_channel_flush(ipc_channel_t *channel, uint32_t message_budget,
                                size_t byte_budget, int *out_errno);
 ipc_result_t ipc_channel_get_stats(const ipc_channel_t *channel,
