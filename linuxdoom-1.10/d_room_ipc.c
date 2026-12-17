@@ -135,31 +135,54 @@ room_ipc_handle
   room_out_t*		out )
 {
     ipc_message_view_t	m;
-    room_route_t	route;
-    size_t		consumed;
-    dnet_result_t	r;
-    uint16_t		opcode;
-    uint32_t		request_id;
-    uint32_t		session;
 
     // B's checks: length, type for a Room, flags, reserved, route,
-    // frame length and CRC. Ours: the record is for this channel.
-    if (ipc_decode (IPC_ENDPOINT_ROOM, record, record_len, &m) != IPC_OK
-	|| m.header.worker_id != channel_worker)
+    // frame length and CRC.
+    if (ipc_decode (IPC_ENDPOINT_ROOM, record, record_len, &m) != IPC_OK)
+    {
+	ipc->bad_records++;
+	return ROOM_IPC_BAD_CHANNEL;
+    }
+    return room_ipc_handle_view (ipc, room, channel_worker, &m, now_ns, out);
+}
+
+
+//
+// room_ipc_handle_view (task B04b)
+//  A record B's code has checked. Ours: it is for this channel.
+//
+room_ipc_result_t
+room_ipc_handle_view
+( room_ipc_t*			ipc,
+  room_t*			room,
+  uint16_t			channel_worker,
+  const ipc_message_view_t*	view,
+  uint64_t			now_ns,
+  room_out_t*			out )
+{
+    const ipc_message_view_t*	m = view;
+    room_route_t		route;
+    size_t			consumed;
+    dnet_result_t		r;
+    uint16_t			opcode;
+    uint32_t			request_id;
+    uint32_t			session;
+
+    if (m->header.worker_id != channel_worker)
     {
 	ipc->bad_records++;
 	return ROOM_IPC_BAD_CHANNEL;
     }
 
-    route.worker_id = m.header.worker_id;
-    route.connection_id = m.header.connection_id;
-    route.generation = m.header.generation;
+    route.worker_id = m->header.worker_id;
+    route.connection_id = m->header.connection_id;
+    route.generation = m->header.generation;
 
-    switch (m.header.type)
+    switch (m->header.type)
     {
       case IPC_TYPE_CLIENT_GONE:
-	room_on_disconnect (room, &route, RI_GetU32 (m.payload),
-			    RI_GetU16 (m.payload + 4), out);
+	room_on_disconnect (room, &route, RI_GetU32 (m->payload),
+			    RI_GetU16 (m->payload + 4), out);
 	return ROOM_IPC_OK;
 
       case IPC_TYPE_STATS:
@@ -179,9 +202,9 @@ room_ipc_handle
     // library's way to read its header; a frame it refuses here means
     // the Worker broke its side of the contract.
     dnet_decoder_reset (ipc->decoder);
-    if (dnet_decoder_feed (ipc->decoder, m.payload, m.payload_len,
+    if (dnet_decoder_feed (ipc->decoder, m->payload, m->payload_len,
 			   &consumed) != DNET_OK
-	|| consumed != m.payload_len
+	|| consumed != m->payload_len
 	|| dnet_decoder_next (ipc->decoder, &ipc->frame, NULL) != DNET_OK
 	|| dnet_decoder_buffered_bytes (ipc->decoder) != 0)
     {
@@ -219,6 +242,96 @@ room_ipc_handle
 
 
 //
+// RI_Broadcast
+// The ROOM_BROADCAST view for ipc->wire: a template for one Worker, with
+// no route and session 0; the Worker fills in each client's own.
+//
+static void
+RI_Broadcast
+( room_ipc_t*		ipc,
+  uint16_t		target_worker,
+  size_t		frame_len,
+  ipc_message_view_t*	v )
+{
+    memset (v, 0, sizeof(*v));
+    v->header.type = IPC_TYPE_ROOM_BROADCAST;
+    v->header.worker_id = target_worker;
+    v->header.payload_len = (uint32_t)frame_len;
+    v->payload = ipc->wire;
+    v->payload_len = frame_len;
+}
+
+
+//
+// room_ipc_combat (task B04b)
+//
+int
+room_ipc_combat
+( room_ipc_t*			ipc,
+  const dnet_combat_event_t*	ev,
+  uint16_t			target_worker,
+  ipc_message_view_t*		v )
+{
+    size_t	body_len;
+    size_t	frame_len;
+
+    memset (&ipc->message, 0, sizeof(ipc->message));
+    ipc->message.body.combat_event = *ev;
+    if (dnet_encode_body (DNET_OP_COMBAT_EVENT, &ipc->message, ipc->body,
+			  sizeof(ipc->body), &body_len) != DNET_OK
+	|| dnet_encode_frame (DNET_OP_COMBAT_EVENT, 0, 0, ipc->body,
+			      body_len, ipc->wire, sizeof(ipc->wire),
+			      &frame_len) != DNET_OK)
+	return -1;
+    RI_Broadcast (ipc, target_worker, frame_len, v);
+    return 0;
+}
+
+
+//
+// room_ipc_snapshot (task B04b)
+//  03: the SNAPSHOT body starts server_tick:u32, phase:u16,
+//  player_count:u16, self_id:u16 (offset 8), reserved:u16,
+//  self_last_processed_seq:u32 (offset 12). The template has self_id
+//  65535 and self_last_processed_seq 0 (02 line 73; i_ipc.c checks
+//  the 65535). The public codec refuses 65535, so the body is encoded
+//  with self 0 and the two bytes patched before the frame (and its
+//  CRC) is made.
+//
+#define RI_SNAP_SELF_OFFSET	8
+#define RI_SNAP_SEQ_OFFSET	12
+
+int
+room_ipc_snapshot
+( room_ipc_t*			ipc,
+  const dnet_snapshot_t*	snap,
+  uint16_t			target_worker,
+  ipc_message_view_t*		v )
+{
+    size_t	body_len;
+    size_t	frame_len;
+
+    memset (&ipc->message, 0, sizeof(ipc->message));
+    ipc->message.body.snapshot = *snap;
+    ipc->message.body.snapshot.self_id = 0;
+    ipc->message.body.snapshot.self_last_processed_seq = 0;
+    if (dnet_encode_body (DNET_OP_SNAPSHOT, &ipc->message, ipc->body,
+			  sizeof(ipc->body), &body_len) != DNET_OK
+	|| body_len < DNET_SNAPSHOT_PREFIX_SIZE)
+	return -1;
+    ipc->body[RI_SNAP_SELF_OFFSET] = 0xff;
+    ipc->body[RI_SNAP_SELF_OFFSET + 1] = 0xff;
+    memset (ipc->body + RI_SNAP_SEQ_OFFSET, 0, 4);
+    if (dnet_encode_frame (DNET_OP_SNAPSHOT, 0, 0, ipc->body, body_len,
+			   ipc->wire, sizeof(ipc->wire), &frame_len)
+	!= DNET_OK)
+	return -1;
+    RI_Broadcast (ipc, target_worker, frame_len, v);
+    return 0;
+}
+
+
+//
 // room_ipc_encode
 //
 int
@@ -231,6 +344,25 @@ room_ipc_encode
   size_t*		record_len )
 {
     ipc_message_view_t	v;
+
+    if (room_ipc_message (ipc, act, target_worker, &v) != 0)
+	return -1;
+    return ipc_encode (&v, record, capacity, record_len) == IPC_OK ? 0 : -1;
+}
+
+
+//
+// room_ipc_message (task B04b)
+//  One Room action as a view (room_ipc_encode before B04b).
+//
+int
+room_ipc_message
+( room_ipc_t*		ipc,
+  const room_action_t*	act,
+  uint16_t		target_worker,
+  ipc_message_view_t*	view )
+{
+    ipc_message_view_t*	v = view;
     size_t		body_len;
     size_t		frame_len;
 
@@ -269,27 +401,23 @@ room_ipc_encode
 			      sizeof(ipc->wire), &frame_len) != DNET_OK)
 	return -1;
 
-    memset (&v, 0, sizeof(v));
-    if (act->kind == ROOM_ACT_REPLY)
-    {
-	v.header.type = IPC_TYPE_TO_CLIENT;
-	if (act->opcode == DNET_OP_ERROR && act->close_after)
-	    v.header.flags = IPC_FLAG_CLOSE_AFTER_SEND;
-	v.header.worker_id = act->route.worker_id;
-	v.header.connection_id = act->route.connection_id;
-	v.header.generation = act->route.generation;
-    }
-    else if (act->kind == ROOM_ACT_BROADCAST)
+    if (act->kind == ROOM_ACT_BROADCAST)
     {
 	// a template: no route, session 0; each Worker fills in its own
-	v.header.type = IPC_TYPE_ROOM_BROADCAST;
-	v.header.worker_id = target_worker;
+	RI_Broadcast (ipc, target_worker, frame_len, v);
+	return 0;
     }
-    else
+    if (act->kind != ROOM_ACT_REPLY)
 	return -1;
-    v.header.payload_len = (uint32_t)frame_len;
-    v.payload = ipc->wire;
-    v.payload_len = frame_len;
-
-    return ipc_encode (&v, record, capacity, record_len) == IPC_OK ? 0 : -1;
+    memset (v, 0, sizeof(*v));
+    v->header.type = IPC_TYPE_TO_CLIENT;
+    if (act->opcode == DNET_OP_ERROR && act->close_after)
+	v->header.flags = IPC_FLAG_CLOSE_AFTER_SEND;
+    v->header.worker_id = act->route.worker_id;
+    v->header.connection_id = act->route.connection_id;
+    v->header.generation = act->route.generation;
+    v->header.payload_len = (uint32_t)frame_len;
+    v->payload = ipc->wire;
+    v->payload_len = frame_len;
+    return 0;
 }

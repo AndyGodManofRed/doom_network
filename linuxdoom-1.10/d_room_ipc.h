@@ -6,8 +6,9 @@
 //	from a Worker into room_on_* calls, and one Room action into one
 //	IPC record for a Worker.
 //
-//	Still no I/O: records come in and go out as byte buffers. The
-//	Room loop (B04 batch b) moves them through B's ipc_channel_* API.
+//	Still no I/O: records come in and go out as byte buffers or as
+//	views. The Room loop (d_room_loop.c, B04b) moves them through B's
+//	ipc_channel_* API.
 //	B's i_ipc.c checks every record (header, route, frame length and
 //	CRC); this file adds the Room's own checks and the public body
 //	codec. Link d_room.c, i_ipc.c and libdnet.a.
@@ -66,6 +67,50 @@ room_ipc_handle
   size_t		record_len,
   uint64_t		now_ns,
   room_out_t*		out );
+
+// B04b: the same for a record ipc_channel_recv already decoded (B's
+// checks are done). The view may borrow the channel's receive buffer:
+// everything needed is copied before this returns.
+room_ipc_result_t
+room_ipc_handle_view
+( room_ipc_t*			ipc,
+  room_t*			room,
+  uint16_t			channel_worker,
+  const ipc_message_view_t*	m,
+  uint64_t			now_ns,
+  room_out_t*			out );
+
+// B04b: views for ipc_channel_enqueue. The payload points into ipc
+// and is valid until the next room_ipc_* call (enqueue copies it).
+// 0 on success, -1 if the message cannot be encoded (a bug).
+//  room_ipc_message   one Room action (see room_ipc_encode)
+//  room_ipc_combat    one COMBAT_EVENT, a ROOM_BROADCAST template
+//  room_ipc_snapshot  the shared SNAPSHOT, a ROOM_BROADCAST template
+//                     whose self_id is 65535 (02: private to the IPC;
+//                     each Worker fills self_id and
+//                     self_last_processed_seq for its clients). The
+//                     public codec refuses 65535, so the body is
+//                     encoded with self 0 and then patched.
+int
+room_ipc_message
+( room_ipc_t*		ipc,
+  const room_action_t*	act,
+  uint16_t		target_worker,
+  ipc_message_view_t*	view );
+
+int
+room_ipc_combat
+( room_ipc_t*			ipc,
+  const dnet_combat_event_t*	ev,
+  uint16_t			target_worker,
+  ipc_message_view_t*		view );
+
+int
+room_ipc_snapshot
+( room_ipc_t*			ipc,
+  const dnet_snapshot_t*	snap,
+  uint16_t			target_worker,
+  ipc_message_view_t*		view );
 
 // One action as one record. A REPLY becomes a TO_CLIENT on its own
 // route (target_worker is not used); only an ERROR with close_after
