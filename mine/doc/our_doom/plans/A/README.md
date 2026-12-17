@@ -8,6 +8,7 @@
 | [A04 改用 libdnet](tasks/A04.md) | loadgen 協定轉接層的計畫、核准與驗證紀錄 | A04 |
 | [A04／D06 接入 Logger](tasks/A04-D06-logging.md) | loadgen 與啟動器接入共用 Logger 的計畫、核准與驗證紀錄 | A04、D06 |
 | [A05 交戰區](tasks/A05.md) | bot 交戰區的計畫、核准與驗證紀錄 | A05 |
+| [A04 大廳心跳與流量統計](tasks/A04-lobby-traffic.md) | 等待開局時送 PING、每秒 frame 與位元組統計（回應 #30） | A04 |
 
 資料夾：[設計](design/) · [測試](testing/) · [任務](tasks/)
 
