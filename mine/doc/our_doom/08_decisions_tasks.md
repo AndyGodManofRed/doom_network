@@ -122,6 +122,7 @@
 
 ## #30 決議補記（2026-12-17）
 
-- B 獲授權核准 B03 這一批傳輸契約，以 C 確認 Room 端行為為前提。首批限正式 IPC 資料通道與真 socket 驗收。每方向最多 256 則、256 KiB，允許恰好填滿；可靠訊息無法入列時同步回報 FULL，只替換可替換且未送出的快照。[C 的確認條件](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7789058633)
-- Worker 完整送出 LEAVE_ACK 後關閉該玩家 TCP；沿用 ADR25 的 ERROR 旗標契約。Room 運行中沿用 FATAL，加專用原因碼；控制 EOF 與子程序退出作為備援。C 待核對接法，B06 待驗只啟動一次關閉。
+- B 獲授權核准 B03 這一批傳輸契約，以 C 確認 Room 端行為為前提。首批限正式 IPC 資料通道與真 socket 驗收。每方向最多 256 則、256 KiB，允許恰好填滿；可靠訊息無法入列時同步回報 FULL，只替換可替換且未送出的快照。[C 的確認條件](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7789058633) `ipc_channel_recv` 以通道設定核對 Worker ID，不符回 `IPC_INVALID`。[接線確認](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7796934608)
+- Worker 完整送出 LEAVE_ACK 後關閉該玩家 TCP；沿用 ADR25 的 ERROR 旗標契約。Room 運行中沿用 FATAL，加專用原因碼；控制 EOF 與子程序退出作為備援。C 確認 B04b 負責運行中角色清除，C08 後續快照省略離線者。STOP 的 12-byte Body 用同機 CLOCK_MONOTONIC 絕對排空期限，解析、測資、FATAL 原因碼及重複通知收尾留待 B06。[C 確認](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7797454130)
 - 依訊息用途分別定義期限，細節與公開協定修訂待 A、C、D 核對。圖形斷線提示移到[後續工作](future_work.md)。只有完整 1＋99 通過驗收才安排現場聯機展示。相關任務指派與正式狀態維持原有紀錄。[六項回覆與驗收](plans/B/cross_team_integration.md)
+- 固定 E1M1 的 C08 環境傷害採方案 2。A 沿用跳過錯過的 INPUT 時槽，B05 將 100 bot 正常負載與卡頓尖峰分項驗收。測試參數和正式 Worker 門檻待 B05 定稿。[C08 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7798047407) · [B05 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7800696191)

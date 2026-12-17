@@ -41,7 +41,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | B01 | Master、fork、監聽與設定、FD 擁有權 | 無 | Master＋4 Worker＋Room PID 可見，無不必要 FD 繼承 |
 | B02 | Worker accept／epoll、framing、連線狀態與假Room接線 | 連線表／event loop用B01、A02、A03 sendq、B03 IPC傳輸。假Room驗收另需B03指定連線回覆；Worker 完整送出 `LEAVE_ACK` 後才關閉該連線 | 至少兩個Worker以正式TCP codec與IPC往返。假Room可替換成真Room |
 | B03 | IPC標頭／傳輸、指定連線回覆、跨Worker廣播三批，含generation、斷線、session／self與CRC | 標頭用A01，傳輸用B01 socketpair規則，指定回覆用B02連線表，廣播用通過假Room往返的Worker | C先拿到可編譯的標頭與固定records。指定回覆驗舊generation／加入取消，最終驗廣播模板 |
-| B05 | 心跳、握手／frame timeout、per-connection流量限制、TCP／IPC背壓 | 早期timeout／queue slice：B02、B03、A03 time／sendq；最終真Room驗收：B04 | 3秒HELLO／frame、6秒活動、slowloris、持續超額與慢接收端只隔離正確範圍；同Worker其他Client與Room tick持續前進 |
+| B05 | 心跳、握手／frame timeout、per-connection流量限制、TCP／IPC背壓 | 早期timeout／queue slice：B02、B03、A03 time／sendq；最終真Room驗收：B04 | 3秒HELLO／frame、6秒活動、slowloris、持續超額與慢接收端只隔離正確範圍；同Worker其他Client與Room tick持續前進。A 量 100 bot 正常 35 Hz 負載。卡頓尖峰另由 D 的替身案例及 B 的正式 Worker 案例驗證。[#30 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7800696191) |
 | B06 | SIGINT／SIGTERM、安全關閉、waitpid與IPC FD清理；主迴圈停止logger並排空 | 早期Master／stub child：B01至B03、A03 logger；最終：B04的STOP處理 | Server總5秒包含Client grace、logger最長2秒及TERM／KILL升級；重複signal仍無zombie、殘留FD且Port可重用 |
 | B07 | Worker故障隔離、Room故障整場關閉與STATS上報 | B04、B05、B06 | 單Worker結束後僅其玩家離線且其他玩家至少30秒持續前進；Room退出觸發全場5秒關閉；STATS差量不下溢 |
 
@@ -61,7 +61,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | C05 | 35 Hz 輸入套用、牆面與玩家碰撞、無輸入逾時歸零 | C02、C04 | turn 不重複套用；非法位置／速度不被採納 |
 | C06 | 手槍 hitscan、冷卻、血量、擊殺、死亡與重生 | C05 | 兩名真實玩家資料互相射擊，牆面遮擋、死者不能開火 |
 | C07 | 100 名玩家初始出生、安全重生與有界屍體 | C02、C04、C06 | 百人位置合法、不強制堆疊，無空位時等待 |
-| C08 | 原g_game.c快照／事件匯出、d_room.c接線、life_id／sequence與Room Logging | C03、C06、A01，logger接入用A03 | 40-byte紀錄一致；Room階段／擊殺重生／每秒遊戲摘要可追蹤，不逐tic dump世界或把引擎指標交給writer |
+| C08 | 原g_game.c快照／事件匯出、d_room.c接線、life_id／sequence與Room Logging | C03、C06、A01，logger接入用A03 | 40-byte紀錄一致；Room階段／擊殺重生／每秒遊戲摘要可追蹤，不逐tic dump世界或把引擎指標交給writer。另驗無攻擊者環境傷害只計數，並在編碼前略過其 HIT／KILL；玩家互擊、自傷、死亡快照及重生照常。[#30 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7798047407) |
 | C09 | 壓測 profiling 與模擬修正 | C07、C08、A05 | 持續35 Hz、無失控 catch-up、每 tic 耗時與瓶頸記錄 |
 
 ## D 的任務

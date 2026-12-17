@@ -753,7 +753,7 @@ B04整合測試至少使用兩個Worker各一名Client，完成HELLO→WELCOME�
 
 皆在通過外層驗證後、送往Room前檢查。除INPUT以固定容量的時間戳記錄維持滾動上限外，其餘採token bucket。同一frame只計一次拒絕；以既有request ID進行有界錯誤回覆。Worker仍受B02每輪read byte預算約束。附加門檻均屬待審工程預設，既有70筆上限沿用protocol v1。
 
-HELLO、READY與LEAVE仍由狀態機限制次數，不因總bucket有token就允許重複。每連線最多每秒送一則`RATE_LIMIT` ERROR，避免錯誤放大；其餘超額只計數。任意10秒窗口累積20次限流拒絕就關閉連線。正常35 Hz INPUT、2秒PING及短暫排程burst必須通過A／D測試後才能凍結這些數值。
+HELLO、READY與LEAVE仍由狀態機限制次數，不因總bucket有token就允許重複。每連線最多每秒送一則`RATE_LIMIT` ERROR，避免錯誤放大；其餘超額只計數。任意10秒窗口累積20次限流拒絕就關閉連線。門檻定稿前分別驗證正常35 Hz負載與卡頓尖峰，分工和對端見[跨組驗收](cross_team_integration.md#b05每條連線的流量與等待時間abcd)。
 
 ##### 背壓矩陣
 

@@ -17,7 +17,7 @@
 | T09 | 圖形與模擬互射 | 人能殺bot，bot能殺人，事件／快照／HUD一致；無本地第二次傷害 | C、D |
 | T10 | 1＋99持續負載 | 同房100 session，雙向資料持續，無崩潰與無界記憶體增長 | 全員 |
 | T11 | 慢接收端與背壓 | 慢讀只隔離該Client，同Worker的正常Client仍前進。Worker→Room在高低水位暫停／恢復，有送出進展時維持排空，兩個IPC方向另驗證2秒無任何完整record送出才觸發無進展隔離，可靠record滿仍立即處理 | B |
-| T12 | 心跳／HELLO／半包／限流 | accept後3秒未HELLO、首byte後3秒未完成frame、6秒無admitted frame均移除。已完成舊frame同批接新半包時重新起算。分別驗證INPUT的70筆上限、總frame／總byte限額及A／D正常流量 | B，A／D驗證正常流量 |
+| T12 | 心跳／HELLO／半包／限流 | accept後3秒未HELLO、首byte後3秒未完成frame、6秒無admitted frame均移除。已完成舊frame同批接新半包時重新起算。分別驗證INPUT的70筆上限、總frame／總byte限額。A 量 100 bot 正常 35 Hz 負載。卡頓尖峰獨立驗收，D 的替身案例查圖形端合併與節流，B 的正式 Worker 案例查限流、恢復及其他連線進度。窗口與門檻待 B05 定稿 | B、A、D，C 提供真 Room tick 資料 |
 | T13 | Worker異常結束 | SIGKILL一個有ACTIVE玩家的Worker；Master回收、Room只清其session，其餘Worker玩家至少30秒持續收到ACK／遞增snapshot；無幽靈玩家／舊generation誤路由 | B、C |
 | T14 | SIGINT／SIGTERM安全關閉 | 從Master接受首次關閉請求起算，單次／重複signal、child忽略STOP、logger阻塞皆在總5秒內走完清理及必要升級。無zombie或殘留FD，同Port可再啟動，exit status符合原因 | B |
 | T15 | 原引擎不同target | Server使用修改後的原模擬且無DISPLAY可運作、不連X11；原linuxxdoom可開畫面並以-connect連線，沒有另一套遊戲引擎 | C、D |
