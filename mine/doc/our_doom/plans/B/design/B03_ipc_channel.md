@@ -30,6 +30,8 @@ out_errno 可為 NULL，IPC_SYSERR 帶 errno，其餘結果寫 0。EINTR 重試�
 
 每方向最多 256 則、262,144 bytes，完整計入 20-byte Header。呼叫端可設定較小的正數上限。允許等於上限。只有同通道尚未送出、入列時標記可替換的 ROOM_BROADCAST SNAPSHOT 可替換。先試算扣舊加新，在配置成功後才移除舊快照並將新快照排到佇列尾端。替換失敗保留原內容及順序。單一慢 TCP 玩家按 B05 個別處理。可靠訊息無法入列時，B、C 依各自端點關閉並清理該 Worker 的連線或玩家。B04b、C08 和 B07 分別驗證角色移除、快照結果與其他 Worker 持續服務。
 
+可靠的 `COMBAT_EVENT` 若已排入同一通道，會先於替換後的新 `SNAPSHOT` 送出，即使被替換的舊快照原本排得更前面。收件端可能先收到戰鬥事件，再收到反映該事件的快照。保留排到隊尾的行為。現有通道測試以可靠 `ERROR` 驗證此排序，實際戰鬥事件與畫面由 B03 廣播和 B04c 聯測驗證。[D 的審查](https://github.com/AndyGodManofRed/doom_network/pull/32#issuecomment-7804152571)
+
 ## 接線時驗證
 
 - C 以通道槽位取得可信的 worker_id，配合 API 結果與 errno 寫 log。驗證同步 FULL 時在同一輪移除 epoll 監聽、關閉通道並使 lost／EOF 只清理一次。B 驗證反方向 CLIENT_GONE 無法入列後的 Worker 清理。
