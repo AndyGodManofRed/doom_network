@@ -48,6 +48,10 @@ void D_AddFile (char *file);
 //
 void D_DoomMain (void);
 
+// B04b: D_DoomMain without the game loop; returns once the engine and
+// the first level are up.
+void D_DoomInit (void);
+
 // Called by IO functions when input is detected.
 void D_PostEvent (event_t* ev);
 

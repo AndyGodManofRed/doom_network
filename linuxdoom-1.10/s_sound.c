@@ -303,6 +303,12 @@ S_StartSoundAtVolume
   //  and if not, modify the params
   if (origin && origin != players[consoleplayer].mo)
   {
+#ifdef DOOM_HEADLESS
+    // B04b: in the Room, every player may have left the match; with no
+    // listener body a positioned sound is not heard
+    if (!players[consoleplayer].mo)
+      return;
+#endif
     rc = S_AdjustSoundParams(players[consoleplayer].mo,
 			     origin,
 			     &volume,

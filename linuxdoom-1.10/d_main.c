@@ -645,8 +645,25 @@ static boolean D_HeadlessPlace (void)
 //                         player P: forward F, strafe S, turn T,
 //                         buttons K. Lines for the same tic go in file
 //                         order; each player's input_seq counts 1, 2...
+//  B04b: player P is on worker P % 4, and these run at the start of
+//  tic A, before its INPUTs:
+//    leave A P            player P sends LEAVE
+//    gone A P             CLIENT_GONE for player P's connection
+//    lost A W             worker W's channel is lost
+//  -headless_matchplayers M: only players 0..M-1 join the Room, and the
+//  match starts the way the Room process starts it: G_RoomStartMatch
+//  reloads the level with them (before FILE is read).
 //
 #define HI_MAX_INPUTS	256
+#define HI_MAX_LEAVES	64
+#define HI_WORKERS	4
+
+typedef struct
+{
+    int		tic;
+    char	what;		// 'l' leave, 'g' gone, 'w' worker lost
+    int		who;		// player, or worker for 'w'
+} hi_leave_t;
 
 typedef struct
 {
@@ -664,6 +681,8 @@ static uint32_t		hi_session[MAXPLAYERS];
 static uint32_t		hi_seq[MAXPLAYERS];
 static uint32_t		hi_request;
 static int		hi_refused;
+static hi_leave_t	hi_leave[HI_MAX_LEAVES];	// B04b
+static int		hi_numleaves;
 
 // The engine's answer to the Room's player_alive question.
 static bool D_RoomPlayerAlive (void* ctx, int player_id)
@@ -690,7 +709,18 @@ static void D_RoomCommands (room_t* room, uint64_t now, int buf)
     }
 }
 
-// One frame from test player p, on a fake route (worker 0, p+1).
+// Test player p's fake route: worker p % 4, connection p+1.
+static room_route_t D_HeadlessRoute (int p)
+{
+    room_route_t	r;
+
+    r.worker_id = (uint16_t)(p % HI_WORKERS);
+    r.connection_id = (uint32_t)p + 1;
+    r.generation = 1;
+    return r;
+}
+
+// One frame from test player p, on its fake route.
 static void
 D_HeadlessFrame
 ( int			p,
@@ -699,12 +729,9 @@ D_HeadlessFrame
   uint64_t		now,
   room_out_t*		out )
 {
-    room_route_t	r;
+    room_route_t	r = D_HeadlessRoute (p);
     dnet_header_t	h;
 
-    r.worker_id = 0;
-    r.connection_id = (uint32_t)p + 1;
-    r.generation = 1;
     memset (&h, 0, sizeof(h));
     h.version = DNET_VERSION;
     h.opcode = opcode;
@@ -714,20 +741,118 @@ D_HeadlessFrame
     room_on_frame (&hi_room, &r, &h, m, now, out);
 }
 
-// Players 0..N-1 join and send READY, and the match starts.
+// B04b: bodies of players and corpses still in the level (a removed
+// body's thinker is already marked removed, so it is not counted).
+static void D_HeadlessBodies (int* bodies, int* corpses)
+{
+    thinker_t*	th;
+    mobj_t*	mo;
+
+    *bodies = *corpses = 0;
+    for (th = thinkercap.next ; th != &thinkercap ; th = th->next)
+    {
+	if (th->function.acp1 != (actionf_p1)P_MobjThinker)
+	    continue;
+	mo = (mobj_t*)th;
+	if (mo->type != MT_PLAYER)
+	    continue;
+	if (mo->player)
+	    (*bodies)++;
+	else
+	    (*corpses)++;
+    }
+}
+
+//
+// D_RoomPlayerRemoved (task B04b)
+//  The Room's player_removed hook: the engine removes the body. Then
+//  the test prints what is left. "refs" counts what still points at
+//  the old body: a player's mo or attacker, a thing's target or tracer
+//  (all must be 0: the body is freed at the next P_RunThinkers).
+//
+static void D_RoomPlayerRemoved (void* ctx, int player_id)
+{
+    mobj_t*	old;
+    mobj_t*	mo;
+    thinker_t*	th;
+    int		i, in_game = 0, refs = 0, bodies, corpses;
+
+    (void)ctx;
+    old = (player_id >= 0 && player_id < MAXPLAYERS)
+	? players[player_id].mo : NULL;
+    G_RoomRemovePlayer (player_id);
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	if (playeringame[i])
+	    in_game++;
+	if (old && (players[i].mo == old || players[i].attacker == old))
+	    refs++;
+    }
+    for (th = thinkercap.next ; old && th != &thinkercap ; th = th->next)
+    {
+	if (th->function.acp1 != (actionf_p1)P_MobjThinker)
+	    continue;
+	mo = (mobj_t*)th;
+	if (mo->target == old || mo->tracer == old)
+	    refs++;
+    }
+    D_HeadlessBodies (&bodies, &corpses);
+    printf ("headless remove: tic=%d player=%d had_body=%d in_game=%d"
+	    " console=%d console_in_game=%d bodies=%d corpses=%d refs=%d\n",
+	    gametic, player_id, old != NULL, in_game, consoleplayer,
+	    playeringame[consoleplayer] ? 1 : 0, bodies, corpses, refs);
+}
+
+// B04b: the match starts as in the Room process: the Room's PLAYING
+// slots are the players, on a reloaded level.
+static void D_HeadlessMatchStart (void)
+{
+    boolean	ingame[MAXPLAYERS];
+    int		i, n = 0, stale = 0, bodies, corpses;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	ingame[i] = hi_room.slot[i].state == ROOM_SLOT_PLAYING;
+	n += ingame[i];
+    }
+    G_RoomStartMatch (ingame);
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (!playeringame[i] && players[i].mo)
+	    stale++;
+    D_HeadlessBodies (&bodies, &corpses);
+    printf ("headless match: players=%d console=%d bodies=%d corpses=%d"
+	    " stale=%d\n", n, consoleplayer, bodies, corpses, stale);
+    D_HeadlessPlayerReport ();
+    D_HeadlessSpawnReport ("match", false);
+}
+
+// Players 0..N-1 join and send READY, and the match starts. With
+// -headless_matchplayers M only 0..M-1 join (B04b).
 static void D_HeadlessRoomStart (void)
 {
     room_config_t	cfg;
     room_out_t		out;
     dnet_message_t	m;
     uint64_t		now = (uint64_t)D_NowNs ();
-    int			i, n;
+    int			i, n, p;
+    boolean		reload = false;
 
     for (n=0 ; n<MAXPLAYERS && playeringame[n] ; n++)
 	;
     for (i=n ; i<MAXPLAYERS ; i++)
 	if (playeringame[i])
 	    I_Error ("-headless_input: the players must be 0..N-1");
+    p = M_CheckParm ("-headless_matchplayers");
+    if (p && p < myargc-1)
+    {
+	i = atoi (myargv[p+1]);
+	if (i < 1 || i > n)
+	    I_Error ("-headless_matchplayers must be 1..%d, got %s",
+		     n, myargv[p+1]);
+	n = i;
+	reload = true;
+    }
 
     memset (&cfg, 0, sizeof(cfg));
     cfg.expected = n;
@@ -737,6 +862,7 @@ static void D_HeadlessRoomStart (void)
     cfg.tick_hz = TICRATE;
     cfg.snapshot_hz = 10;
     cfg.player_alive = D_RoomPlayerAlive;
+    cfg.player_removed = D_RoomPlayerRemoved;		// B04b
     if (room_init (&hi_room, &cfg) != 0)
 	I_Error ("-headless_input: room_init failed");
 
@@ -760,6 +886,8 @@ static void D_HeadlessRoomStart (void)
     if (hi_room.phase != DNET_PHASE_RUNNING)
 	I_Error ("-headless_input: the match did not start");
     printf ("headless input: room running, players=%d\n", n);
+    if (reload)
+	D_HeadlessMatchStart ();
 }
 
 static boolean D_HeadlessIsPlayer (int p)
@@ -817,6 +945,23 @@ static void D_HeadlessReadInput (const char* name)
 	    printf ("headless input: spawn spots = %d deathmatch starts\n",
 		    G_SpawnSpotCount ());
 	}
+	else if ((!strcmp (word, "leave") || !strcmp (word, "gone"))
+		 && hi_numleaves < HI_MAX_LEAVES
+		 && sscanf (line, "%*s %d %d", &a, &p) == 2
+		 && D_HeadlessIsPlayer (p) && a >= 0)
+	{
+	    hi_leave[hi_numleaves].tic = a;
+	    hi_leave[hi_numleaves].what = word[0];
+	    hi_leave[hi_numleaves++].who = p;
+	}
+	else if (!strcmp (word, "lost") && hi_numleaves < HI_MAX_LEAVES
+		 && sscanf (line, "%*s %d %d", &a, &p) == 2
+		 && p >= 0 && p < HI_WORKERS && a >= 0)
+	{
+	    hi_leave[hi_numleaves].tic = a;
+	    hi_leave[hi_numleaves].what = 'w';
+	    hi_leave[hi_numleaves++].who = p;
+	}
 	else if (!strcmp (word, "input") && hi_numinputs < HI_MAX_INPUTS
 		 && sscanf (line, "%*s %d %d %d %d %d %d %d",
 			    &a, &b, &p, &fw, &st, &tu, &bu) == 7
@@ -835,6 +980,42 @@ static void D_HeadlessReadInput (const char* name)
 	    I_Error ("-headless_input: %s line %d is not valid", name, n);
     }
     fclose (f);
+}
+
+// B04b: the leaves FILE lists for this tic, in file order. A repeat
+// (gone after leave) must change nothing: "actions" is what the Room
+// sent back.
+static void D_HeadlessLeaves (uint64_t now)
+{
+    room_out_t		out;
+    dnet_message_t	m;
+    room_route_t	r;
+    hi_leave_t*		l;
+    int			k;
+
+    for (k=0 ; k<hi_numleaves ; k++)
+    {
+	l = &hi_leave[k];
+	if (l->tic != gametic)
+	    continue;
+	room_out_reset (&out);
+	if (l->what == 'l')
+	{
+	    memset (&m, 0, sizeof(m));
+	    D_HeadlessFrame (l->who, DNET_OP_LEAVE, &m, now, &out);
+	}
+	else if (l->what == 'g')
+	{
+	    r = D_HeadlessRoute (l->who);
+	    room_on_disconnect (&hi_room, &r, hi_session[l->who], 0, &out);
+	}
+	else
+	    room_on_worker_lost (&hi_room, (uint16_t)l->who, &out);
+	printf ("headless %s: tic=%d %s=%d actions=%d first=%u\n",
+		l->what == 'l' ? "leave" : l->what == 'g' ? "gone" : "lost",
+		gametic, l->what == 'w' ? "worker" : "player", l->who,
+		out.count, out.count ? (unsigned)out.act[0].opcode : 0u);
+    }
 }
 
 // The INPUTs FILE lists for this tic, in file order.
@@ -1322,6 +1503,7 @@ static void D_HeadlessInputTic (uint64_t now, int buf)
 
     room_out_reset (&out);
     room_tick (&hi_room, now, gametic, &out);
+    D_HeadlessLeaves (now);				// B04b test hook
     D_HeadlessFeed (now);
 #ifdef DOOM_HEADLESS_BOTS
     if (hb_on)
@@ -1769,6 +1951,52 @@ void D_AddFile (char *file)
 // to determine whether registered/commercial features
 // should be executed (notably loading PWAD's).
 //
+#ifdef DOOM_HEADLESS
+//
+// D_IdentifyIwad (task B04b)
+//  -iwad PATH: load exactly this file. The Room passes its --wad, the
+//  file whose SHA-256 the handshake checks. The search in
+//  IdentifyVersion only looks at fixed names in DOOMWADDIR and takes
+//  the first it finds, so another IWAD in the same folder (doom.wad
+//  next to doom1.wad) would be loaded instead. The file name still
+//  tells which game it is, as in the search.
+//
+static void D_IdentifyIwad (char* path)
+{
+    static const struct
+    {
+	const char*	name;
+	GameMode_t	mode;
+    } iwads[] =
+    {
+	{ "doom2f.wad",		commercial },	// French: see below
+	{ "doom2.wad",		commercial },
+	{ "plutonia.wad",	commercial },
+	{ "tnt.wad",		commercial },
+	{ "doomu.wad",		retail },
+	{ "doom.wad",		registered },
+	{ "doom1.wad",		shareware }
+    };
+    const char*	base = strrchr (path, '/');
+    int		i;
+
+    base = base ? base + 1 : path;
+    if (access (path, R_OK))
+	I_Error ("-iwad: cannot read %s", path);
+    for (i=0 ; i < (int)(sizeof(iwads)/sizeof(iwads[0])) ; i++)
+	if (!strcmp (base, iwads[i].name))
+	{
+	    gamemode = iwads[i].mode;
+	    if (i == 0)
+		language = french;
+	    printf ("IWAD: %s\n", path);
+	    D_AddFile (path);
+	    return;
+	}
+    I_Error ("-iwad: %s is not an IWAD name the engine knows", path);
+}
+#endif
+
 void IdentifyVersion (void)
 {
 
@@ -1821,6 +2049,19 @@ void IdentifyVersion (void)
     if (!home)
       I_Error("Please set $HOME to your home directory");
     sprintf(basedefault, "%s/.doomrc", home);
+#endif
+
+#ifdef DOOM_HEADLESS
+    // B04b: the Room names its IWAD; no search
+    {
+	int	p = M_CheckParm ("-iwad");
+
+	if (p && p < myargc-1)
+	{
+	    D_IdentifyIwad (myargv[p+1]);
+	    return;
+	}
+    }
 #endif
 
     if (M_CheckParm ("-shdev"))
@@ -2000,9 +2241,13 @@ void FindResponseFile (void)
 
 
 //
-// D_DoomMain
+// D_DoomInit (task B04b)
+//  All of the original D_DoomMain but the last D_DoomLoop: parses the
+//  command line, loads the WAD, starts every subsystem and the first
+//  level, then returns. The Room calls it and runs its own loop.
+//  (-playdemo and -timedemo still go straight into D_DoomLoop.)
 //
-void D_DoomMain (void)
+void D_DoomInit (void)
 {
     int             p;
     char                    file[256];
@@ -2411,6 +2656,14 @@ void D_DoomMain (void)
 	    D_StartTitle ();                // start up intro loop
 
     }
+}
 
+
+//
+// D_DoomMain
+//
+void D_DoomMain (void)
+{
+    D_DoomInit ();
     D_DoomLoop ();  // never returns
 }

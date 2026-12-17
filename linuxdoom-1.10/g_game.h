@@ -97,6 +97,12 @@ void G_ScreenShot (void);
 void G_RoomTiccmd (ticcmd_t* cmd, int forward, int strafe, int turn,
 		   boolean fire);
 boolean G_PlayerAlive (int playernum);
+
+// B04b: the Room's match start (players in ingame[], MAXPLAYERS
+// entries, spawn on a reloaded level) and a player leaving the running
+// match (no corpse, no kill).
+void G_RoomStartMatch (const boolean* ingame);
+void G_RoomRemovePlayer (int playernum);
 #endif
 
 

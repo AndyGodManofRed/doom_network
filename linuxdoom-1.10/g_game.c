@@ -492,6 +492,92 @@ boolean G_PlayerAlive (int playernum)
 	&& players[playernum].playerstate == PST_LIVE
 	&& players[playernum].mo != NULL;
 }
+
+//
+// G_RoomStartMatch (task B04b)
+//  The Room's match starts: exactly the players in ingame[] (MAXPLAYERS
+//  entries) play. The level loads again with them, so each spawns on
+//  the spawn spot table the way a level start spawns players (C07).
+//  A player not in the match is cleared: its body, if any, was in the
+//  level that the reload frees.
+//
+void G_RoomStartMatch (const boolean* ingame)
+{
+    int		i;
+    int		first = -1;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	playeringame[i] = ingame[i];
+	if (!ingame[i])
+	    memset (&players[i], 0, sizeof(players[i]));
+	else if (first < 0)
+	    first = i;
+    }
+    if (first < 0)
+	I_Error ("G_RoomStartMatch: no players");
+    // the sound code hears from consoleplayer's body, and the status
+    // bar follows that player: it must be one in the match
+    consoleplayer = displayplayer = first;
+    G_InitNew (gameskill, gameepisode, gamemap);
+}
+
+//
+// G_RoomRemovePlayer (task B04b)
+//  The Room dropped a player from the running match (LEAVE, CLIENT_GONE
+//  or its Worker lost). The body leaves the world with no corpse and no
+//  kill: nobody's frags change and no combat event is queued (01: a
+//  disconnect is not a kill). P_RemoveMobj frees the body at the next
+//  P_RunThinkers, so first every pointer to it is cleared: a player it
+//  hurt (attacker) and a thing that went after it (target, tracer).
+//  Repeats change nothing.
+//
+void G_RoomRemovePlayer (int playernum)
+{
+    player_t*	p;
+    mobj_t*	mo;
+    mobj_t*	other;
+    thinker_t*	th;
+    int		i;
+
+    if (playernum < 0 || playernum >= MAXPLAYERS || !playeringame[playernum])
+	return;
+    p = &players[playernum];
+    mo = p->mo;
+    playeringame[playernum] = false;
+
+    if (mo)
+    {
+	for (i=0 ; i<MAXPLAYERS ; i++)
+	    if (players[i].attacker == mo)
+		players[i].attacker = NULL;
+	for (th=thinkercap.next ; th != &thinkercap ; th=th->next)
+	{
+	    if (th->function.acp1 != (actionf_p1)P_MobjThinker)
+		continue;
+	    other = (mobj_t*)th;
+	    if (other->target == mo)
+		other->target = NULL;
+	    if (other->tracer == mo)
+		other->tracer = NULL;
+	}
+	mo->player = NULL;
+	P_RemoveMobj (mo);
+    }
+    p->mo = NULL;
+    p->attacker = NULL;
+    p->damagecount = 0;
+
+    // keep the listener on a player still in the game; with nobody
+    // left, S_StartSoundAtVolume has no listener (see s_sound.c)
+    if (playernum == consoleplayer)
+	for (i=0 ; i<MAXPLAYERS ; i++)
+	    if (playeringame[i])
+	    {
+		consoleplayer = displayplayer = i;
+		break;
+	    }
+}
 #endif
 
 
