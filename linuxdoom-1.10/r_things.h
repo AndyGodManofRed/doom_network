@@ -28,7 +28,12 @@
 #pragma interface
 #endif
 
-#define MAXVISSPRITES  	128
+// D05: 128 in the original. A hundred players plus the things of the
+// map can be in one view. The value can be set on the compiler command
+// line (-DMAXVISSPRITES=n), which the tests use to reach the overflow.
+#ifndef MAXVISSPRITES
+#define MAXVISSPRITES  	512
+#endif
 
 extern vissprite_t	vissprites[MAXVISSPRITES];
 extern vissprite_t*	vissprite_p;
@@ -53,6 +58,16 @@ void R_DrawMaskedColumn (column_t* column);
 
 
 void R_SortVisSprites (void);
+
+// D05: read-only counters of the sprite list. limit is MAXVISSPRITES,
+// framepeak the most sprites one frame used, dropped how many did not
+// fit in a frame since the program started (those were not drawn).
+// Any pointer may be NULL.
+void
+R_VisSpriteStats
+( int*		limit,
+  int*		framepeak,
+  int*		dropped );
 
 void R_AddSprites (sector_t* sec);
 void R_AddPSprites (void);
