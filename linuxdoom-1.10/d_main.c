@@ -1027,9 +1027,9 @@ static void D_HeadlessSnapEnd (void)
 {
     D_HeadlessEvents ();
     printf ("headless snapshot summary: snapshots=%d bad=%d events=%d"
-	    " dropped=%u pose_unknown=%u weapon_unknown=%u\n",
-	    hs_snapshots, hs_bad, hs_events, combatdropped, poseunknown,
-	    weaponunknown);
+	    " dropped=%u noattacker=%u pose_unknown=%u weapon_unknown=%u\n",
+	    hs_snapshots, hs_bad, hs_events, combatdropped, combatnoattacker,
+	    poseunknown, weaponunknown);
 }
 
 //

@@ -1252,8 +1252,10 @@ void G_DeathMatchSpawnPlayer (int playernum)
 //  a COMBAT_EVENT for each hit, kill and respawn. The Room (B04b) sends
 //  them; this code only fills them. Rules agreed in the PR #10 review:
 //  - a fatal shot is one KILL, not HIT plus KILL;
-//  - damage with no attacker player (the environment) has attacker
-//    65535;
+//  - damage with no attacker player (the environment) sends no HIT or
+//    KILL: it is only counted (B's choice in PR #30, 2026-12-17; the
+//    public codec allows attacker 65535 only on RESPAWN). Its health
+//    and death still show in SNAPSHOT, and the respawn sends RESPAWN;
 //  - kills counts other players killed (suicides and environment
 //    deaths neither add nor subtract);
 //  - pose and weapon_pose come from fixed tables, never raw state
@@ -1269,6 +1271,7 @@ static int			combathead;	// oldest event
 static int			combatcount;
 static uint32_t			combatnextid = 1;
 unsigned			combatdropped;
+unsigned			combatnoattacker;	// damage sent as no event
 unsigned			poseunknown;	// states outside the pose table
 unsigned			weaponunknown;	// ... the weapon_pose table
 
@@ -1304,18 +1307,21 @@ static void G_QueueCombat (uint16_t kind, int attacker, int victim,
 //  Called by P_DamageMobj under the Room rules after a player's body lost
 //  health. lost is the health it really lost (so a telefrag's 10000 is
 //  the 100 it had). The fatal hit is a KILL; victim_life_id is the life
-//  that ended (lifeid grows only when the player respawns).
+//  that ended (lifeid grows only when the player respawns). Damage with
+//  no attacker player is only counted: no event, no event_id used.
 //
 void G_RoomDamageEvent (mobj_t* source, mobj_t* target, int lost)
 {
-    int		attacker;
-
     if (!fixedlevel || !target->player || lost <= 0)
 	return;
-    attacker = (source && source->player)
-	? (int)(source->player - players) : (int)DNET_NO_ATTACKER;
+    if (!source || !source->player)
+    {
+	combatnoattacker++;
+	return;
+    }
     G_QueueCombat (target->health <= 0 ? DNET_COMBAT_KILL : DNET_COMBAT_HIT,
-		   attacker, (int)(target->player - players), lost);
+		   (int)(source->player - players),
+		   (int)(target->player - players), lost);
 }
 
 int G_TakeCombatEvents (dnet_combat_event_t* out, int max)

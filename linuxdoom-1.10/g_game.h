@@ -50,6 +50,7 @@ boolean G_SpotFits (struct mobj_s* mo, fixed_t x, fixed_t y);
 
 boolean G_SnapshotDue (int tic);
 extern unsigned	combatdropped;
+extern unsigned	combatnoattacker;
 extern unsigned	poseunknown;
 extern unsigned	weaponunknown;
 

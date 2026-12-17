@@ -8,11 +8,12 @@
 #      traced player's record matches the engine's per-tic trace; 10
 #      snapshots in every 35 tics, each through the public codec and back
 #   X  four players, one walking, all killed with no attacker (the C07
-#      kill hook, 10000 damage): KILL with attacker 65535, the gibbed
-#      bodies show pose (3,6), kills stay 0, then 4 RESPAWNs
+#      kill hook, 10000 damage): no HIT or KILL is queued, the 4 deaths
+#      are counted (B's option 2 in PR #30), the snapshots still show
+#      them (gibbed bodies (3,6), kills stay 0), then 4 RESPAWNs
 #   H  100 players: every snapshot has 100 records, 4016 bytes
-#   F  300 events with nobody taking them: the queue keeps the newest
-#      256 and counts 44 dropped
+#   F  300 RESPAWN events with nobody taking them: the queue keeps the
+#      newest 256 and counts 44 dropped
 # pose and weapon_pose are checked against tables written here from
 # 03_protocol_v1.md and the PR #10 rules, using state numbers read from
 # info.h, not against the engine's own tables.
@@ -106,7 +107,9 @@ run x 4 170 -headless_input x.txt -headless_killevery 50
 echo "== H: 100 players"
 run h 100 70
 echo "== F: a full event queue"
-run f 100 210 -headless_killevery 50 -headless_eventdrain 0
+# kills at tics 50, 200 and 350 (the dead are not hit), respawns at 155,
+# 305 and 455: 300 RESPAWN events, the kills themselves send none
+run f 100 470 -headless_killevery 50 -headless_eventdrain 0
 
 python3 -I - "$RUN" "$DOOMDIR/info.h" <<'PY'
 import os, re, sys
@@ -246,16 +249,22 @@ check(all(s['ok'] == 1 and s['count'] == 2 and s['bytes'] == 16 + 2 * 40
 
 # ---- X ----
 text, rc, tr, sn, ev, snaps, summ = load('x')
-kills = [e for e in ev if e['kind'] == 2]
+hitkill = [e for e in ev if e['kind'] in (1, 2)]
 resp = [e for e in ev if e['kind'] == 3]
-check(rc == 0 and len(ev) == 8 and len(kills) == 4 and len(resp) == 4,
-      'X: exit %d, 4 KILL and 4 RESPAWN events, nothing else' % rc)
-check(all(e['tic'] == 50 and e['attacker'] == 65535 and e['damage'] == 100
-          and e['health'] == 0 and e['life'] == 0 for e in kills)
-      and sorted(e['victim'] for e in kills) == [0, 1, 2, 3],
-      'X: tic 50: each KILL has attacker 65535, damage 100 (all it had), life 0')
-check(all(e['tic'] == 155 and e['life'] == 1 for e in resp),
-      'X: the 4 RESPAWNs at tic 155 with life 1')
+check(rc == 0 and not hitkill and len(resp) == 4 and len(ev) == 4,
+      'X: exit %d, no HIT/KILL for damage with no attacker, only 4 RESPAWN events' % rc)
+check(summ.get('noattacker') == 4,
+      'X: the 4 deaths with no attacker are counted (noattacker=%s)' % summ.get('noattacker'))
+check([e['id'] for e in ev] == [1, 2, 3, 4] and all(e['ok'] == 1 for e in ev),
+      'X: event ids 1..4 (the skipped deaths use none), all through the public codec')
+check(all(sn[p][49]['flags'] == 1 and sn[p][49]['health'] == 100 for p in range(4))
+      and all(sn[p][t]['flags'] == 0 and sn[p][t]['health'] == 0 and sn[p][t]['life'] == 0
+              for p in range(4) for t in range(50, 155)),
+      'X: the snapshots show the deaths: alive at tic 49, dead with health 0 from 50 to 154')
+check(all(e['tic'] == 155 and e['life'] == 1 and e['attacker'] == 65535
+          and e['damage'] == 0 and e['health'] == 100 for e in resp)
+      and sorted(e['victim'] for e in resp) == [0, 1, 2, 3],
+      'X: the 4 RESPAWNs at tic 155: attacker 65535, damage 0, life 1, health 100')
 check(any(sn[2][t]['pose'] == 1 for t in range(1, 41))
       and all(sn[p][t]['pose'] == 3 and sn[p][t]['frame'] == 6
               and NAME[sn[p][t]['mst']].startswith('S_PLAY_XDIE')
@@ -267,10 +276,6 @@ check(all(sn[p][169]['kills'] == 0 for p in range(4)),
 check(summ.get('bad') == 0 and summ.get('pose_unknown') == 0
       and summ.get('weapon_unknown') == 0 and summ.get('dropped') == 0,
       'X: every snapshot through the codec, no state outside the pose tables')
-codec = [e['ok'] for e in kills]
-print('INFO: X: the public codec %s KILL with attacker 65535 (ok=%s); '
-      'PR #10 allows it, n_proto_body.c only allows 65535 on RESPAWN'
-      % ('takes' if all(codec) else 'refuses', codec))
 
 # ---- H ----
 text, rc, tr, sn, ev, snaps, summ = load('h')
@@ -284,8 +289,10 @@ check(hz is not None and 34.5 <= float(hz.group(1)) <= 35.5,
 # ---- F ----
 text, rc, tr, sn, ev, snaps, summ = load('f')
 check(rc == 0 and summ.get('dropped') == 44 and summ.get('events') == 256
-      and [e['id'] for e in ev] == list(range(45, 301)),
-      'F: 300 events into a 256 queue: 44 oldest dropped, ids 45..300 kept (exit %d)' % rc)
+      and [e['id'] for e in ev] == list(range(45, 301))
+      and all(e['kind'] == 3 for e in ev) and summ.get('noattacker') == 300,
+      'F: 300 RESPAWN events into a 256 queue: 44 oldest dropped, ids 45..300 kept;'
+      ' the 300 kills only counted (exit %d)' % rc)
 
 sys.exit(fails)
 PY
