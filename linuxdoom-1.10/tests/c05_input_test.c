@@ -258,8 +258,12 @@ static void test_hold (void)
 static void test_superseded (void)
 {
     start (1, false);
-    send_input (0, 1, 10, 0, 100, 0, T1);
-    send_input (0, 2, 20, 0, 200, DNET_BUTTON_FIRE, T1 + NS_PER_MS);
+    /* both are accepted (status 0) with the same accept_tick, but only
+     * seq 2 is applied below: accept_tick says when the Room accepted an
+     * INPUT, not that a tic used it (03:83) */
+    CHECK (acked (send_input (0, 1, 10, 0, 100, 0, T1), 1, DNET_INPUT_ACCEPTED));
+    CHECK (acked (send_input (0, 2, 20, 0, 200, DNET_BUTTON_FIRE,
+			     T1 + NS_PER_MS), 2, DNET_INPUT_ACCEPTED));
     CHECK (room.inputs_superseded == 1);
     CHECK (is_cmd (take (0, T1 + 2 * NS_PER_MS), 20, 0, 200, true));	/* not 300 */
     CHECK (room.slot[0].processed_seq == 2);
