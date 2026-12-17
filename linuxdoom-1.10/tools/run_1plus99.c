@@ -9,8 +9,9 @@
  * --watch-pid samples the server tree from /proc for T10 (memory, fds, cpu).
  * Key steps also go to the shared n_log JSONL log (11_logging.md) in
  * <log-dir>/<run-id>/logs, next to the loadgen's log of the same run.
- * Set DNET_RUN_ID before starting the server and the launcher to put
- * all their logs under one run id.
+ * The client gets DNET_LOG_ROOT=<log-dir> (replacing any caller value), so
+ * its log lands there too. Set DNET_RUN_ID before starting the server and
+ * the launcher to put all their logs under one run id.
  *
  * Exit: 0 ok, 1 run failed, 2 usage, 130 interrupted.
  */
@@ -612,7 +613,7 @@ static void usage(void)
 "  --grace-ms MS                TERM -> KILL wait (3000)\n"
 "  --out DIR                    (artifacts/<run-id>)\n"
 "  --log-dir DIR                JSONL logs in DIR/<run-id>/logs, also for the\n"
-"                               loadgen (artifacts)\n"
+"                               loadgen and client (artifacts)\n"
 "  env DNET_RUN_ID              run id to use (else run-<time>-<pid>)\n");
 }
 
@@ -738,6 +739,7 @@ static int setup(void)
     signal(SIGPIPE, SIG_IGN);
 
     setenv("DNET_RUN_ID", run_id, 1);   /* inherited by both children */
+    setenv("DNET_LOG_ROOT", o.log_dir, 1);  /* client logs next to ours (D07) */
     ev("run %s: %u bots + 1 client -> %s:%s, output %s",
        run_id, o.bots, o.host, o.port, o.out);
 

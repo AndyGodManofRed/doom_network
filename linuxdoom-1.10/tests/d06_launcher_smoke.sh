@@ -194,6 +194,12 @@ DNET_RUN_ID=d06-shared run 12-run-id --duration 2
 check '[ $rc -eq 0 ] && grep -q " run d06-shared:" "$D/launcher.log"' "exit 0, launcher kept the run id"
 check 'ls "$LOGS"/d06-shared/logs/launcher-*.log "$LOGS"/d06-shared/logs/loadgen-*.log > /dev/null' \
     "launcher and loadgen logs both under d06-shared"
+# the client logs under --log-dir too (D07), even if the caller set another root
+check 'grep -q "DNET_LOG_ROOT=$LOGS\$" "$D/client.log"' "client got DNET_LOG_ROOT = --log-dir"
+start_room 99
+DNET_LOG_ROOT=/nonexistent/elsewhere run 12-log-root --duration 2
+check '[ $rc -eq 0 ] && grep -q "DNET_LOG_ROOT=$LOGS\$" "$D/client.log"' \
+    "caller's DNET_LOG_ROOT is replaced by --log-dir"
 DNET_RUN_ID=bad/id run 12-bad-run-id --duration 2
 check '[ $rc -eq 2 ] && grep -q "DNET_RUN_ID must be" "$D.out"' "exit 2, run id with / refused"
 check '[ ! -e "$D" ]' "nothing started, no output dir"
