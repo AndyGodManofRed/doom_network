@@ -9,9 +9,12 @@
  * 3 s respawn, 10 Hz snapshots. Rejects ROOM_FULL / MATCH_IN_PROGRESS.
  * --idle-kick-ms MS closes a connection that sent no frame for MS (B05's
  * 6 s rule; off by default).
+ * --ready silent / refuse answers READY with nothing / ERROR BAD_STATE and
+ * keeps the link (tests the loadgen's READY failure path).
  *
  * usage: lg_fake_room [--port P] [--expected N] [--capacity N]
  *                     [--countdown-ms MS] [--seed N] [--idle-kick-ms MS]
+ *                     [--ready ack|silent|refuse]
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -58,6 +61,7 @@ static conn_t conns[MAX_CONN];
 static player_t pl[LGP_MAX_PLAYERS];
 static int expected = 100, capacity = 100, countdown_ms = 5000, idle_kick_ms;
 static int phase = LGP_LOBBY;
+static enum { READY_ACK, READY_SILENT, READY_REFUSE } ready_mode;
 static uint32_t tick, next_session = 1, event_id;
 static unsigned seed = 1;
 static uint64_t countdown_end;
@@ -306,6 +310,8 @@ static void on_msg(conn_t *c, const lgp_msg_t *m, uint64_t now)
     }
     case LGP_READY: {
         if (c->state < 2) { send_error(c, m->request_id, LGP_E_BAD_STATE); return; }
+        if (ready_mode == READY_SILENT) return;
+        if (ready_mode == READY_REFUSE) { send_error(c, m->request_id, LGP_E_BAD_STATE); return; }
         c->state = 3;
         lgp_msg_t a = { .opcode = LGP_READY_ACK, .request_id = m->request_id };
         send_to(c, &a);
@@ -367,6 +373,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--countdown-ms")) countdown_ms = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--seed")) seed = (unsigned)atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--idle-kick-ms")) idle_kick_ms = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--ready") && !strcmp(argv[i + 1], "ack")) ready_mode = READY_ACK;
+        else if (!strcmp(argv[i], "--ready") && !strcmp(argv[i + 1], "silent")) ready_mode = READY_SILENT;
+        else if (!strcmp(argv[i], "--ready") && !strcmp(argv[i + 1], "refuse")) ready_mode = READY_REFUSE;
         else { fprintf(stderr, "bad option %s\n", argv[i]); return 2; }
     }
     if (capacity > LGP_MAX_PLAYERS) capacity = LGP_MAX_PLAYERS;

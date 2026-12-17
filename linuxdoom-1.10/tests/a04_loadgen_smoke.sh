@@ -250,6 +250,23 @@ check '[ $rc_early -eq 0 ] && [ "$(kv started "$RUNS/13-early")" = 5 ] && [ $rc 
 check '[ "$(grep -c FAKE_ROOM_IDLE_KICK "$RUNS/room.log")" = "$k0" ] && [ "$(kv lobby_pongs "$RUNS/13-early")" -ge 15 ]' \
     "room dropped no bot; early half answered $(kv lobby_pongs "$RUNS/13-early") lobby PINGs"
 
+# ready_fail NAME MODE REASON: the room answers READY with MODE and keeps the
+# link; bots must stop in the READY step with REASON, not wait for MATCH_START
+ready_fail() {
+    start_room 5 --ready "$2"
+    t0=$(date +%s%N)
+    lg "$1" --clients 5 --duration 2 --timeout-ms 1000 --start-timeout-ms 4500
+    ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+    check '[ $rc -ne 0 ] && [ "$(kv started "$D")" = 0 ]' "exit $rc, 0 of 5 started"
+    check "logsum $1"' && [ "$(lrs start_failed '"$3"')" = 5 ] && [ "$(lrs start_failed match_start_timeout)" = 0 ]' \
+        "log: 5 start_failed $3, none match_start_timeout"
+    check '[ $ms -lt 3000 ]' "ended in the READY step (${ms} ms, start timeout 4500)"
+}
+echo "== 14. room never answers READY: bots stop with ready_ack_timeout"
+ready_fail 14-ready-silent silent ready_ack_timeout
+echo "== 15. room refuses READY with ERROR, link stays open: bots stop with ready_refused"
+ready_fail 15-ready-refuse refuse ready_refused
+
 stop_room
 echo
 echo "evidence directory: $RUNS"

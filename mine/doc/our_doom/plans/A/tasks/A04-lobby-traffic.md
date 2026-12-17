@@ -69,9 +69,10 @@
 
 ## 執行紀錄
 
-- 修復輪次：`0/3`。
+- 修復輪次：`1/3`。
 - 2026-12-17：依 v1 實作。
 - 2026-12-17：main-dev 前進到 `cc347ec`（#27），在新基準上重跑全部測試。
+- 2026-12-17：第 1 輪修正。B 在 #33 審查（`7b8617b`）指出：`do_ready()` 插入「斷線就停止心跳」的判斷後，原本接在 `if (r != 1)` 的 `else` 改接到新的 `if`，READY 逾時或被拒絕後 bot 仍會等 MATCH_START，失敗原因被 `match_start_timeout` 蓋掉。修正：用大括號把 READY 失敗的處理包起來，只有收到 READY_ACK 才等開局。假房間加 `--ready silent|refuse`，A04 加情境 14、15。A 主責 2026-12-17 回覆「Approve the fix」核准本輪修正。
 
 ### 驗證結果
 
@@ -84,4 +85,6 @@
 | A04，路徑含空白（`cc347ec`） | ALL PASS |
 | `d06_launcher_smoke.sh`、`a_unit_tests.sh`（`cc347ec`） | ALL PASS |
 | 其他組的測試（`cc347ec`） | `make`、`make lib`、`make server`、全部 `make test-*`，C01–C04、D01、D02a、D02b 都通過 |
+| 第 1 輪，舊版對照 | `7b8617b` 的 loadgen 配新測試（main-dev `337df9d`）：情境 14、15 失敗 4 項，兩種情況都約 4.76 秒才結束，原因記成 `match_start_timeout` |
+| 第 1 輪，修正後（`337df9d` 合併本分支） | 情境 14：5 個 `ready_ack_timeout`，1.27 秒結束；情境 15：5 個 `ready_refused`，0.26 秒結束。`a04_loadgen_smoke.sh`、`d06_launcher_smoke.sh`、`a_unit_tests.sh` ALL PASS；`make`、`make lib`、`make server` 與 7 個 `make test-*` 通過；`d03_smoke.sh` 補第 318 行的暫時副本 ALL PASS |
 | `d03_smoke.sh`（`cc347ec`） | 第 7 段失敗：launcher 沒連 `libdnet.a`，是 main-dev 原有問題（#22 起），已在 #28 告知 D。把 `d03_smoke.sh:318` 加上 `linux/lib/libdnet.a -lcrypto` 的暫時副本 ALL PASS，第 7 段用本次的 loadgen 和真圖形 Client 開局成功 |

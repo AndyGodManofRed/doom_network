@@ -494,11 +494,11 @@ static void do_ready(sess_t *s)
     const char *why = NULL;                 /* log reason when we do not start */
     int r = send_simple(s, LGP_READY) < 0 ? -1
           : wait_for(s, LGP_READY_ACK, t + g_opt.timeout_ms * MS);
-    if (r != 1)
+    if (r != 1) {                           /* no READY_ACK: stop here */
         why = r == 0 ? "ready_ack_timeout" : r == -2 ? "ready_refused" : "closed";
-    if (r == -1)
-        s->lobby = 0;                       /* link gone: stop pinging */
-    else if (s->t_start_ns == 0) {          /* MATCH_START may come early */
+        if (r == -1)
+            s->lobby = 0;                   /* link gone: stop pinging */
+    } else if (s->t_start_ns == 0) {        /* MATCH_START may come early */
         r = wait_for(s, LGP_MATCH_START, t + g_opt.start_timeout_ms * MS);
         if (r != 1)
             why = r == 0 ? "match_start_timeout" : r == -2 ? "server_error" : "closed";
