@@ -756,6 +756,11 @@ void P_SpawnMapThing (mapthing_t* mthing)
 	return;
     }
 
+    // C02: fixed rules keep only the start records above. No monsters,
+    // items, barrels or decorations, so nothing but players needs syncing.
+    if (fixedlevel)
+	return;
+
     // check for apropriate skill level
     if (!netgame && (mthing->options & 16) )
 	return;
