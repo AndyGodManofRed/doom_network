@@ -1,5 +1,39 @@
 # B Server 基礎與共用介面開發規劃
 
+## 2026-12-17 分批交付
+
+1. B03 正式資料通道首批已驗收並由 [PR #32](https://github.com/AndyGodManofRed/doom_network/pull/32) 合併至遠端 `main-dev@a584e06`。最後一次整合回歸以 `main-dev@337df9d` 與程式版 `9dd3ba8` 為據，D03 第 7 段為基準既有問題，D 已在 [PR #34](https://github.com/AndyGodManofRed/doom_network/pull/34) 送審修正。[B03 證據與待補紀錄](tasks/B03.md#2026-12-17-最新-main-dev-隔離回歸) · [通道契約](design/B03_ipc_channel.md)
+2. B 已核准 [B02 v1.1 首批](tasks/B02.md)的連線表、TCP 接收、`HELLO` 轉送與加入取消。本機和遠端 `b` 仍在 `c09402f`。待核准同步及草稿保留方式、公告任務與協調 Makefile，再補實際基準後開工。首批以測試對端驗收，後續依序做 B03 指定回覆、兩個 Worker 的假 Room 往返、B03 廣播及 B04c 真 Room 聯測。C 已提供 Room 初始化與 tick 排程提案，WAD 實際載入檔案和握手 SHA-256 的一致性由 B／C 在 B04b 確認。[C 的接線提案](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7805183468) · [WAD 驗收條件](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7807256047)
+3. B05 先協調逐種訊息的逾時表，B06 先對齊 STOP 和 FATAL（兩份計畫仍為本機草稿，核准後再提交）。兩批程式各依下方相依條件開工。B04 真 Room 接線完成後再驗最終行為。
+
+## 2026-12-18 接續狀態
+
+1. **#30 跨組文件已合併**。B 於 2026-12-18 將 [#30](https://github.com/AndyGodManofRed/doom_network/pull/30) 合併至 `main-dev@b623cbf`，含 `91dc658`（WAD 決議、啟動失敗分工、T16 案例、D 的兩處修正）與 `24d49ab`（DOOM II 系列檔名列為已知限制）。A 核准 `91dc658`，D 核准 `24d49ab`。C 未在 #30 留下最新版核准，B 以 #35 已回覆 WAD 問題為由合併。
+2. **WAD 決議（B，2026-12-17 決定；2026-12-18 補充）**。本階段 `--wad` 接受引擎認得的 7 個標準 IWAD 檔名，可放在其他目錄。Server 設定、握手 SHA-256 與 Room 實際載入須為同一檔。DOOM II 系列檔名會使引擎改載 `MAP01` 而不失敗，B 決定不另外限制，部署須用 DOOM 1 系列 IWAD，T16 以 `doom1.wad` 驗收。B 在 B04b b3 的 Server 端接線補上可讀性與標準檔名檢查，現行 `i_server.c` 只檢查可開啟。
+3. **#35（C 的 B04b b1）審查**。B 在 `64ef1e1` 核准移除回呼時機、`-iwad` 與 tick 計時；WSL 跑 `tests/b04b_smoke.sh` 通過，未跑 `SAN=1` 與其他回歸。交給 b2／b3 追蹤：MATCH_START 同一輪依當下 `PLAYING` slot 呼叫 `G_RoomStartMatch`、只帶 `-iwad` 不帶 `-file`、`-iwad` 缺路徑時報錯、`I_Error` 前先送 `FATAL 03 03`（否則以控制 EOF 備援）、記錄跳過的 tick 數並驗證 IPC 忙時 tick 不停。[B 的 Review](https://github.com/AndyGodManofRed/doom_network/pull/35#pullrequestreview-6396914447)
+4. **#36（D07）**。B 已於 2026-12-17 在 `9288d63` 改為 Approve，D 合併至 `main-dev@187e26f`。
+5. **B02 首批**。`b` 先快轉到 `187e26f` 開工，#30 合併後由另一工作階段再快轉到 `b623cbf`。[Issue #38](https://github.com/AndyGodManofRed/doom_network/issues/38) 公告任務與 Makefile 占用，C 尚未回覆。本機實作與驗證已完成，`b623cbf` 上回歸通過，尚未 commit。細節見 [B02 任務紀錄](tasks/B02.md)。
+
+### A07 建置盤點（待正式整合）
+
+以 b@1268760 的 Makefile 和 main-dev@127ab4b 的 A04／D06 smoke 為據。現有 all 建置 linux/linuxxdoom，lib 產出 linux/lib/libdnet.a。server 使用 i_svmain、i_server、i_server_startup，正式 Worker 與 Room 尚待接入。
+
+| 後續目標 | 已知來源與相依 | 驗收重點 |
+| --- | --- | --- |
+| loadgen | n_loadgen、n_lgstats、n_lgbot、n_lgproto_dnet，連結 libdnet.a、crypto、pthread、m；保留 LG_COMMIT | A 核對版本與統計，正式物件獨立於測試輸出 |
+| launcher | tools/run_1plus99.c，連結 libdnet.a、crypto、pthread | A 核對外部 DNET_RUN_ID、client_ready 和清理範圍 |
+| Server 的 headless 物件 | C01 smoke 用 OBJS 排除 i_video、i_sound，加入 i_headless 和 i_main。正式接線另需 d_room，預定使用 GNU89、DOOM_HEADLESS 和 linux/server/headless/ | i_main.c 和 i_svmain.c 都定義 main。B、C 接線前確認正式 Server 保留單一入口及 Room 初始化途徑，不能直接合併兩份來源表。驗無 DISPLAY 啟動與圖形 Client 乾淨重建 |
+
+### B07 故障注入設計（待 B04、B05、B06）
+
+| 注入與前置 | 核對結果 |
+| --- | --- |
+| T13 至少兩個 Worker 各有活躍玩家，終止其中一個；交換 SIGCHLD 和資料 EOF 次序、重複通知 | Master 回收一次，Room 移除對應 slot 與世界角色，保留其他 Worker 的 session、ACK 和遞增快照至少 30 秒 |
+| T20 終止 Room，分別重現 STOP 先到、資料 EOF 先到、控制失敗與 TCP 慢讀 | 可正常送達時核對 ROOM_FAILED；其餘路徑記錄 EOF，從 Master 確認故障到全部回收不超過 5 秒 |
+| STATS 首筆、遞增、下降、佇列忙和 Worker 退出 | 首筆建立基準，下降時記零差量並警告，忙時略過，離線後清除該基準 |
+
+每次以同版 run ID 對照 PID、worker_id、session、事件順序、waitpid 和收尾時間。A、D 提供玩家端紀錄，C 核對世界角色。本節只記錄測試設計。
+
 - 主責：B｜來源基準：`d32e8d5`｜規劃內容來源：`6b56141`
 - 2026-12-11 由 B 確認移入角色規劃目錄。既有技術決策沿用[決策紀錄](../../08_decisions_tasks.md)，路線圖的整體核准與各任務的實作核准另行確認。
 - 凍結前最小路線圖 v1 已由主責於 2026-12-11 確認。依序交付 [A01](tasks/A01.md)、A07 早期測試入口與 A02，A07 早期入口和 A02 個別核准。其他階段與完整路線圖另行審查。
