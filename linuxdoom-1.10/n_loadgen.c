@@ -319,8 +319,10 @@ static void on_snapshot(sess_t *s, const lgp_snapshot_t *sn, uint64_t now)
 
 static void on_combat(sess_t *s, const lgp_combat_t *c)
 {
-    /* PR #10 review: a fatal shot sends only KILL; attacker can be 65535
-     * (world damage) or the victim (self damage). kills = other players only. */
+    /* PR #10 review: a fatal shot sends only KILL; kills = other players only.
+     * PR #30: HIT/KILL attacker is always a player (maybe the victim, self
+     * damage); only RESPAWN has 65535. World damage sends no event, so a
+     * world death has RESPAWN without KILL and deaths can be < respawns. */
     int hurt = c->kind == LGP_HIT || c->kind == LGP_KILL;
     int other = c->attacker != c->victim;
     if (hurt && other && c->attacker == s->player_id) s->hits++;
