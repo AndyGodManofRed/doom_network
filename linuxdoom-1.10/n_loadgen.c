@@ -5,6 +5,7 @@
  *   barrier go      -> all threads send HELLO together, wait WELCOME
  *   barrier joined  -> READY, wait READY_ACK and MATCH_START
  *   barrier started -> main sets the common t0
+ *   (from WELCOME on, a bot also sends PING every 2 s while it waits)
  *   barrier t0      -> 35 Hz INPUT from the bot, PING every 2 s,
  *                      replies matched by input_seq, LEAVE at the end
  *
@@ -86,6 +87,8 @@ typedef struct {
     uint32_t session_id, next_req, start_tick;
     uint64_t t_go_ns, t_connect_ns, t_send_ns, t_reply_ns, t_start_ns;
     uint64_t last_rx_ns;
+    int lobby;                      /* joined, steady state not begun */
+    uint64_t next_ping, lobby_pings, lobby_pongs;
     /* INPUT requests waiting for INPUT_ACK */
     uint32_t next_seq, oldest_seq;
     uint64_t pend_ns[LG_PEND];
@@ -110,6 +113,7 @@ static sess_t *g_sess;
 static lgs_thread_t *g_stats, *g_ping;
 static struct sockaddr_in g_addr;
 static pthread_barrier_t g_b_go, g_b_joined, g_b_started, g_b_t0;
+static atomic_uint g_n_joined, g_n_started;     /* threads at each gate */
 static atomic_int g_stop, g_reporter = -1;
 static atomic_uint g_done;
 static uint64_t g_t0;               /* steady-state origin */
@@ -188,6 +192,7 @@ static int send_msg(sess_t *s, lgp_msg_t *m)
         done += (size_t)r;
     }
     LGS_INC(s->st, bytes_tx, n);
+    LGS_INC(s->st, frames_tx, 1);
     return 0;
 }
 
@@ -314,8 +319,10 @@ static void on_snapshot(sess_t *s, const lgp_snapshot_t *sn, uint64_t now)
 
 static void on_combat(sess_t *s, const lgp_combat_t *c)
 {
-    /* PR #10 review: a fatal shot sends only KILL; attacker can be 65535
-     * (world damage) or the victim (self damage). kills = other players only. */
+    /* PR #10 review: a fatal shot sends only KILL; kills = other players only.
+     * PR #30: HIT/KILL attacker is always a player (maybe the victim, self
+     * damage); only RESPAWN has 65535. World damage sends no event, so a
+     * world death has RESPAWN without KILL and deaths can be < respawns. */
     int hurt = c->kind == LGP_HIT || c->kind == LGP_KILL;
     int other = c->attacker != c->victim;
     if (hurt && other && c->attacker == s->player_id) s->hits++;
@@ -344,6 +351,7 @@ static void report_room(const lgp_room_status_t *r)
 static uint16_t handle(sess_t *s, const lgp_msg_t *m, uint64_t now)
 {
     s->last_rx_ns = now;
+    LGS_INC(s->st, frames_rx, 1);
     int reporter = atomic_load(&g_reporter) == (int)s->id;
     switch (m->opcode) {
     case LGP_ROOM_STATUS:
@@ -380,7 +388,9 @@ static uint16_t handle(sess_t *s, const lgp_msg_t *m, uint64_t now)
         on_combat(s, &m->u.combat);
         break;
     case LGP_PONG:
-        if (m->u.ping_ns >= g_t0 && m->u.ping_ns <= now)
+        if (s->lobby)
+            s->lobby_pongs++;               /* lobby PING: not in the RTT stats */
+        else if (m->u.ping_ns >= g_t0 && m->u.ping_ns <= now)
             lgs_add(s->ping, (uint16_t)s->id, m->request_id,
                     (uint32_t)((m->u.ping_ns - g_t0) / MS),
                     (uint32_t)((now - m->u.ping_ns) / 1000), LGS_OK);
@@ -408,6 +418,19 @@ static uint16_t handle(sess_t *s, const lgp_msg_t *m, uint64_t now)
     return m->opcode;
 }
 
+/* From WELCOME to the steady state the server hears nothing else from a
+ * bot, so it sends a PING every 2 s (B05: 6 s without a frame = lost). */
+static int lobby_ping(sess_t *s, uint64_t now)
+{
+    if (!s->lobby || now < s->next_ping)
+        return 0;
+    lgp_msg_t m = { .opcode = LGP_PING, .request_id = s->next_req++ };
+    m.u.ping_ns = now;
+    s->next_ping = now + PING_EVERY;
+    s->lobby_pings++;
+    return send_msg(s, &m);
+}
+
 /* Process messages until `want` arrives.
  * 1 got it, 0 deadline/stop, -1 closed or bad stream, -2 ERROR received. */
 static int wait_for(sess_t *s, uint16_t want, uint64_t deadline)
@@ -421,7 +444,7 @@ static int wait_for(sess_t *s, uint16_t want, uint64_t deadline)
             if (op == LGP_ERROR)
                 return -2;
         }
-        if (got < 0)
+        if (got < 0 || lobby_ping(s, now_ns()) < 0)
             return -1;
         if (atomic_load(&g_stop) || now_ns() >= deadline)
             return 0;
@@ -451,6 +474,8 @@ static void do_hello(sess_t *s)
         s->player_id = s->msg.u.welcome.player_id;
         s->session_id = s->msg.session_id;
         s->join = J_OK;
+        s->lobby = 1;
+        s->next_ping = s->t_reply_ns + PING_EVERY;
         int none = -1;
         atomic_compare_exchange_strong(&g_reporter, &none, (int)s->id);
     } else if (r == -2) {
@@ -469,12 +494,16 @@ static void do_ready(sess_t *s)
     const char *why = NULL;                 /* log reason when we do not start */
     int r = send_simple(s, LGP_READY) < 0 ? -1
           : wait_for(s, LGP_READY_ACK, t + g_opt.timeout_ms * MS);
-    if (r != 1)
+    if (r != 1) {                           /* no READY_ACK: stop here */
         why = r == 0 ? "ready_ack_timeout" : r == -2 ? "ready_refused" : "closed";
-    else if (s->t_start_ns == 0) {          /* MATCH_START may come early */
+        if (r == -1)
+            s->lobby = 0;                   /* link gone: stop pinging */
+    } else if (s->t_start_ns == 0) {        /* MATCH_START may come early */
         r = wait_for(s, LGP_MATCH_START, t + g_opt.start_timeout_ms * MS);
         if (r != 1)
             why = r == 0 ? "match_start_timeout" : r == -2 ? "server_error" : "closed";
+        if (r == -1)
+            s->lobby = 0;
     }
     if (why) {
         if (!atomic_load(&g_stop))
@@ -581,6 +610,25 @@ lost:
                s->silence_lost ? "silence" : "closed", 0);
 }
 
+/* Wait until every session thread has come here. A joined bot keeps
+ * reading and pinging meanwhile, so a slower thread cannot make the server
+ * see 6 s of silence. The barrier after it is then released at once. */
+static void gate(sess_t *s, atomic_uint *arrived)
+{
+    atomic_fetch_add(arrived, 1);
+    while (atomic_load(arrived) < g_opt.clients && !atomic_load(&g_stop)) {
+        if (s->lobby && wait_for(s, 0, now_ns() + 100 * MS) == -1) {
+            s->lobby = 0;                   /* closed while waiting */
+            s->lost = 1;
+            lg_session(N_LOG_WARN, "connection_lost", s, "closed", 0);
+        }
+        if (!s->lobby) {
+            struct timespec nap = { 0, 10 * MS };
+            nanosleep(&nap, NULL);
+        }
+    }
+}
+
 static void *sess_main(void *arg)
 {
     sess_t *s = arg;
@@ -597,11 +645,14 @@ static void *sess_main(void *arg)
         lg_session(N_LOG_INFO, "session_joined", s, NULL, 0);
     else if (s->join != J_NONE)
         lg_session(N_LOG_WARN, "join_failed", s, join_names[s->join], s->join_code);
+    gate(s, &g_n_joined);
     pthread_barrier_wait(&g_b_joined);
-    if (s->join == J_OK && !atomic_load(&g_stop))
+    if (s->join == J_OK && !s->lost && !atomic_load(&g_stop))
         do_ready(s);
+    gate(s, &g_n_started);
     pthread_barrier_wait(&g_b_started);
     pthread_barrier_wait(&g_b_t0);
+    s->lobby = 0;
     if (s->started)
         run_steady(s);
     if (s->join == J_OK && !s->lost) {      /* polite goodbye */
@@ -803,10 +854,18 @@ typedef struct {                    /* what main learns while the run goes */
     int interrupted;
     const char *log_state;          /* "ok", "degraded", "off" or "close_timeout" */
     n_log_stats_t log;              /* final logger counters */
+    struct traffic {                /* traffic.csv: one row per progress second */
+        char phase;                 /* w(armup), m(easure), d(rain) */
+        uint64_t frames_tx, frames_rx, bytes_tx, bytes_rx;  /* all bots */
+        uint64_t max_frames_tx, max_bytes_tx;               /* busiest bot */
+    } *traffic;
+    unsigned traffic_n;
+    uint64_t peak_frames_tx, peak_bytes_tx;  /* busiest bot in any second */
 } run_t;
 
 typedef struct {                    /* per-session counters added up */
     unsigned lost, silent;
+    uint64_t lobby_pings, lobby_pongs;
     uint64_t late, bad, dead_acks, snaps_win, late_gaps, tick_back, max_gap;
     uint64_t shots, hits, kills, deaths, respawns, errs[LGP_E_COUNT];
 } totals_t;
@@ -999,6 +1058,40 @@ static void sleep_until(uint64_t when)
     }
 }
 
+/* Frames and bytes of the last second (B05 limits are per connection, so
+ * keep the busiest bot too). prev[i] holds bot i's totals one second ago. */
+static void traffic_second(run_t *r, uint64_t (*prev)[4], char phase)
+{
+    struct traffic row = { .phase = phase };
+    for (unsigned i = 0; i < g_opt.clients; i++) {
+        lgs_thread_t *st = &g_stats[i];
+        uint64_t now[4] = { LGS_GET(st, frames_tx), LGS_GET(st, frames_rx),
+                            LGS_GET(st, bytes_tx), LGS_GET(st, bytes_rx) };
+        uint64_t ftx = now[0] - prev[i][0], btx = now[2] - prev[i][2];
+        row.frames_tx += ftx;
+        row.frames_rx += now[1] - prev[i][1];
+        row.bytes_tx += btx;
+        row.bytes_rx += now[3] - prev[i][3];
+        if (ftx > row.max_frames_tx) row.max_frames_tx = ftx;
+        if (btx > row.max_bytes_tx) row.max_bytes_tx = btx;
+        memcpy(prev[i], now, sizeof now);
+    }
+    if (row.max_frames_tx > r->peak_frames_tx) r->peak_frames_tx = row.max_frames_tx;
+    if (row.max_bytes_tx > r->peak_bytes_tx) r->peak_bytes_tx = row.max_bytes_tx;
+    struct traffic *grown = realloc(r->traffic, (r->traffic_n + 1) * sizeof *grown);
+    if (grown) {                            /* out of memory: row lost, peaks kept */
+        r->traffic = grown;
+        r->traffic[r->traffic_n++] = row;
+    }
+    n_log_event_t e = lg_event(N_LOG_INFO, "loadgen_traffic", NULL);
+    n_log_counter_t c[] = {
+        { "frames_tx_per_s", row.frames_tx }, { "frames_rx_per_s", row.frames_rx },
+        { "bytes_tx_per_s", row.bytes_tx }, { "bytes_rx_per_s", row.bytes_rx },
+        { "max_bot_frames_tx_per_s", row.max_frames_tx },
+        { "max_bot_bytes_tx_per_s", row.max_bytes_tx } };
+    lg_emit(&e, c, sizeof c / sizeof c[0]);
+}
+
 /* Print one progress line per second until every thread is done. */
 static void run_progress(run_t *r)
 {
@@ -1006,6 +1099,13 @@ static void run_progress(run_t *r)
     uint64_t prev_sent = 0, prev_ok = 0, prev_snaps = 0;
     uint64_t tick = now_ns();
     unsigned sec = 0;
+    uint64_t (*prev)[4] = calloc(n ? n : 1, sizeof *prev);
+    for (unsigned i = 0; prev && i < n; i++) {  /* start from now: no lobby traffic */
+        prev[i][0] = LGS_GET(&g_stats[i], frames_tx);
+        prev[i][1] = LGS_GET(&g_stats[i], frames_rx);
+        prev[i][2] = LGS_GET(&g_stats[i], bytes_tx);
+        prev[i][3] = LGS_GET(&g_stats[i], bytes_rx);
+    }
     while (atomic_load(&g_done) < n) {
         if (r->stop_ns) {                   /* stopping: threads exit soon */
             struct timespec nap = { 0, 20 * MS };
@@ -1030,6 +1130,8 @@ static void run_progress(run_t *r)
             snaps += atomic_load_explicit(&g_sess[i].snaps, memory_order_relaxed);
         }
         uint64_t t = now_ns();
+        if (prev)
+            traffic_second(r, prev, t < g_win_lo ? 'w' : t < g_win_hi ? 'm' : 'd');
         printf("[%4us] %-7s active %3u  input/s %5llu  ack/s %5llu  snap/s %5llu  "
                "timeout %llu  error %llu\n", ++sec,
                t < g_win_lo ? "warmup" : t < g_win_hi ? "measure" : "drain",
@@ -1048,6 +1150,7 @@ static void run_progress(run_t *r)
         prev_snaps = snaps;
     }
 
+    free(prev);
     for (unsigned i = 0; i < n; i++)
         pthread_join(g_sess[i].th, NULL);
     r->interrupted = atomic_load(&g_stop) != 0;
@@ -1062,6 +1165,8 @@ static void add_totals(totals_t *t)
         sess_t *s = &g_sess[i];
         t->lost += (unsigned)s->lost;
         t->silent += (unsigned)s->silence_lost;
+        t->lobby_pings += s->lobby_pings;
+        t->lobby_pongs += s->lobby_pongs;
         t->late += s->late_replies;
         t->bad += s->bad_replies;
         t->dead_acks += s->acks_dead;
@@ -1186,6 +1291,11 @@ static int write_summary_txt(const run_t *r, const totals_t *t, const report_t *
         if (t->errs[k])
             out2(f, "ERROR received    %s x%llu\n", lgp_error_name((unsigned)k),
                  (unsigned long long)t->errs[k]);
+    out2(f, "lobby pings       %llu sent, %llu answered (WELCOME to start, every 2 s)\n",
+         (unsigned long long)t->lobby_pings, (unsigned long long)t->lobby_pongs);
+    out2(f, "busiest bot       %llu frames/s, %llu bytes/s sent in one second "
+            "(traffic.csv)\n", (unsigned long long)r->peak_frames_tx,
+         (unsigned long long)r->peak_bytes_tx);
     out2(f, "lost connections  %u (%u by 6 s silence)\n", t->lost, t->silent);
     out2(f, "late replies      %llu (after timeout)\nbad replies       %llu\n",
          (unsigned long long)t->late, (unsigned long long)t->bad);
@@ -1220,6 +1330,10 @@ static int write_summary_csv(const run_t *r, const totals_t *t, const report_t *
             (unsigned long long)t->shots, (unsigned long long)t->hits,
             (unsigned long long)t->kills, (unsigned long long)t->deaths,
             (unsigned long long)t->respawns);
+    fprintf(f, "lobby_pings,%llu\nlobby_pongs,%llu\n",
+            (unsigned long long)t->lobby_pings, (unsigned long long)t->lobby_pongs);
+    fprintf(f, "peak_bot_frames_tx_per_s,%llu\npeak_bot_bytes_tx_per_s,%llu\n",
+            (unsigned long long)r->peak_frames_tx, (unsigned long long)r->peak_bytes_tx);
     fprintf(f, "dead_acks,%llu\nlost_connections,%u\nsilence_lost,%u\n"
                "late_replies,%llu\nbad_replies,%llu\ninterrupted,%d\n",
             (unsigned long long)t->dead_acks, t->lost, t->silent,
@@ -1234,6 +1348,25 @@ static int write_summary_csv(const run_t *r, const totals_t *t, const report_t *
     return fclose(f) == 0 ? 0 : -1;
 }
 
+/* traffic.csv: frames and bytes per second, all bots and the busiest bot */
+static int write_traffic_csv(const run_t *r)
+{
+    FILE *f = open_out("traffic.csv");
+    if (!f)
+        return -1;
+    fprintf(f, "second,phase,frames_tx,frames_rx,bytes_tx,bytes_rx,"
+               "max_bot_frames_tx,max_bot_bytes_tx\n");
+    for (unsigned i = 0; i < r->traffic_n; i++) {
+        const struct traffic *w = &r->traffic[i];
+        fprintf(f, "%u,%s,%llu,%llu,%llu,%llu,%llu,%llu\n", i + 1,
+                w->phase == 'w' ? "warmup" : w->phase == 'm' ? "measure" : "drain",
+                (unsigned long long)w->frames_tx, (unsigned long long)w->frames_rx,
+                (unsigned long long)w->bytes_tx, (unsigned long long)w->bytes_rx,
+                (unsigned long long)w->max_frames_tx, (unsigned long long)w->max_bytes_tx);
+    }
+    return fclose(f) == 0 ? 0 : -1;
+}
+
 /* Write every result file; returns -1 if any of them failed. */
 static int write_results(const run_t *r, const totals_t *t, const report_t *rep,
                          int argc, char **argv)
@@ -1244,6 +1377,7 @@ static int write_results(const run_t *r, const totals_t *t, const report_t *rep,
     fail |= write_joins_csv(r) < 0;
     fail |= write_summary_txt(r, t, rep) < 0;
     fail |= write_summary_csv(r, t, rep) < 0;
+    fail |= write_traffic_csv(r) < 0;
     printf("loadgen: results in %s\n", g_opt.out);
     return fail ? -1 : 0;
 }
@@ -1285,6 +1419,7 @@ int main(int argc, char **argv)
     log_finish(&r, &t, &rep);
     int io_fail = write_results(&r, &t, &rep, argc, argv) < 0;
     free_sessions();
+    free(r.traffic);
 
     unsigned n = g_opt.clients;
     int rc = io_fail ? 2 : r.interrupted ? 130

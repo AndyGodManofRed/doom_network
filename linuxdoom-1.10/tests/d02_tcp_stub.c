@@ -13,6 +13,7 @@
  * Usage: tcp_stub --port N --wad FILE [--scenario NAME] [--pause-ms N]
  *                 [--dribble] [--max-ms N] [--player-id N]
  *                 [--ack-delay-ms N] [--players N] [--no-self-damage]
+ *                 [--self-x N] [--self-y N] [--self-z N] [--self-deg N]
  * It prints "STUB_READY" when listening and one "stub summary:" line.
  *
  * D04: the d04-* scenarios send --players N records (1..100) from fixed
@@ -23,6 +24,13 @@
  *
  * d04-early: COMBAT_EVENT frames for the client's NEXT life arrive a
  * second before the snapshot that shows that life (the review of PR #28).
+ *
+ * D05: d05-front puts everybody else in a tight block in front of the
+ * client, d05-spread on a wide grid around it, d05-deaths kills and
+ * respawns the others over and over. --self-x/--self-y/--self-z (map
+ * units) and --self-deg (a multiple of 45) say where the client stands
+ * and looks; the stand-in does not know the map, so the floor height has
+ * to be given with --self-z.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -50,7 +58,9 @@ enum {
     SC_LOBBY, SC_COUNTDOWN, SC_COUNTDOWN_CANCEL, SC_NO_READY_ACK,
     /* D04: keep these last, see IS_D04 */
     SC_D04_CROWD, SC_D04_CHURN, SC_D04_LIFE, SC_D04_SELFWAIT,
-    SC_D04_COMBAT, SC_D04_FLOOD, SC_D04_EARLY
+    SC_D04_COMBAT, SC_D04_FLOOD, SC_D04_EARLY,
+    /* D05: these use the D04 snapshot path as well */
+    SC_D05_FRONT, SC_D05_SPREAD, SC_D05_DEATHS
 };
 #define IS_D04 (scenario >= SC_D04_CROWD)
 static const char *sc_names[] = {
@@ -60,7 +70,8 @@ static const char *sc_names[] = {
     "error-then-recover",
     "lobby", "countdown", "countdown-cancel", "no-ready-ack",
     "d04-crowd", "d04-churn", "d04-life", "d04-selfwait", "d04-combat",
-    "d04-flood", "d04-early"
+    "d04-flood", "d04-early",
+    "d05-front", "d05-spread", "d05-deaths"
 };
 #define SC_COUNT ((int)(sizeof sc_names / sizeof sc_names[0]))
 
@@ -224,6 +235,25 @@ static void d04_ids(void)
     }
 }
 
+/* D05: where the client stands (--self-*), and its view direction as a
+ * unit vector times 1024 (multiples of 45 degrees, so no libm). */
+static int32_t self_z;
+static int self_deg = 90;
+static int d05_view; /* a --self-* option was given */
+static const int dir1024[8][2] = {
+    { 1024, 0 }, { 724, 724 }, { 0, 1024 }, { -724, 724 },
+    { -1024, 0 }, { -724, -724 }, { 0, -1024 }, { 724, -724 }
+};
+
+/* A point ahead of the client and side to its left, in map units. */
+static void d05_place(dnet_player_record_t *r, int ahead, int side)
+{
+    const int *d = dir1024[(self_deg / 45) & 7];
+    r->x = self_x + (int32_t)(((int64_t)(ahead * d[0] - side * d[1]) * 65536) / 1024);
+    r->y = self_y + (int32_t)(((int64_t)(ahead * d[1] + side * d[0]) * 65536) / 1024);
+    r->z = self_z;
+}
+
 /* A living player of index i standing on its grid place. */
 static dnet_player_record_t *d04_add(dnet_snapshot_t *s, int i)
 {
@@ -233,6 +263,11 @@ static dnet_player_record_t *d04_add(dnet_snapshot_t *s, int i)
     r->life_id = 1;
     r->x = START_X + (i % 10) * 24 * 65536;
     r->y = START_Y + (i / 10) * 24 * 65536;
+    if (!i && d05_view) {
+        r->x = self_x;
+        r->y = self_y;
+        r->z = self_z;
+    }
     r->angle = i ? 0x80000000u : self_angle;
     r->health = 100;
     r->pose = DNET_POSE_STAND;
@@ -306,6 +341,17 @@ static void d04_events_at(int k)
         case 70: d04_event(DNET_COMBAT_HIT, 1, 0, 5, 33, 67); break; /* never shown */
         }
         return;
+    }
+    if (scenario == SC_D05_DEATHS) {
+        /* What a room would announce for the steps of the snapshot below. */
+        for (i = 1; i < players_n; i++) {
+            int c = (k + 3 * i) % 20;
+            uint32_t life = 1 + (uint32_t)((k + 3 * i) / 20);
+            if (c == 8)
+                d04_event(DNET_COMBAT_KILL, 0, i, life, 100, 0);
+            else if (c == 0 && life > 1)
+                d04_event(DNET_COMBAT_RESPAWN, 0, i, life, 0, 100);
+        }
     }
     if (scenario != SC_D04_COMBAT)
         return;
@@ -406,6 +452,36 @@ static int send_snapshot_d04(int k)
                 else if (k >= 73) r->life_id = 6;
             }
             break;
+
+        case SC_D05_FRONT:
+            /* 11 columns 8 units apart, rows from 64 units ahead: all
+             * inside a 90 degree view, sprites overlapping. */
+            r = d04_add(s, i);
+            if (i)
+                d05_place(r, 64 + ((i - 1) / 11) * 8, (((i - 1) % 11) - 5) * 8);
+            break;
+
+        case SC_D05_SPREAD:
+            /* a 10 x 10 grid, 160 units apart, around the client */
+            r = d04_add(s, i);
+            if (i)
+                d05_place(r, ((i / 10) - 5) * 160, ((i % 10) - 5) * 160 + 80);
+            break;
+
+        case SC_D05_DEATHS: {
+            /* Everybody else, two seconds a round and out of step with
+             * each other: alive 0.8 s, dying 0.7 s, waiting 0.5 s, then
+             * the next life_id a few units to the side. */
+            int c = (k + 3 * i) % 20;
+            r = d04_add(s, i);
+            if (!i)
+                break;
+            r->life_id = 1 + (uint32_t)((k + 3 * i) / 20);
+            r->x += (int32_t)(r->life_id & 1) * 12 * 65536;
+            if (c >= 8 && c < 15) d04_dead(r, c - 8, 0);
+            else if (c >= 15) d04_dead(r, 6, 1);
+            break;
+        }
 
         default: /* SC_D04_FLOOD */
             d04_add(s, i);
@@ -653,6 +729,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--ack-delay-ms") && i + 1 < argc) ack_delay_ms = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--players") && i + 1 < argc) players_n = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--no-self-damage")) d04_no_self_damage = 1;
+        else if (!strcmp(argv[i], "--self-x") && i + 1 < argc) { self_x = atoi(argv[++i]) * 65536; d05_view = 1; }
+        else if (!strcmp(argv[i], "--self-y") && i + 1 < argc) { self_y = atoi(argv[++i]) * 65536; d05_view = 1; }
+        else if (!strcmp(argv[i], "--self-z") && i + 1 < argc) { self_z = atoi(argv[++i]) * 65536; d05_view = 1; }
+        else if (!strcmp(argv[i], "--self-deg") && i + 1 < argc) { self_deg = atoi(argv[++i]); d05_view = 1; }
         else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) {
             int k;
             scenario = -1;
@@ -664,14 +744,17 @@ int main(int argc, char **argv)
     }
     if (port <= 0 || !wad_path || scenario < 0
         || players_n < 1 || players_n > (int)DNET_MAX_PLAYERS
-        || player_id < 0 || player_id >= (int)DNET_MAX_PLAYERS) {
+        || player_id < 0 || player_id >= (int)DNET_MAX_PLAYERS
+        || self_deg < 0 || self_deg >= 360 || self_deg % 45) {
         fprintf(stderr, "usage: tcp_stub --port N --wad FILE [--scenario NAME]"
                         " [--pause-ms N] [--dribble] [--max-ms N]"
                         " [--player-id N] [--ack-delay-ms N] [--players N]"
-                        " [--no-self-damage]\n");
+                        " [--no-self-damage] [--self-x N] [--self-y N]"
+                        " [--self-z N] [--self-deg 0|45|..|315]\n");
         return 2;
     }
     d04_ids();
+    self_angle = (uint32_t)(self_deg / 45) * 0x20000000u;
 
     st.seq_ok = st.session_ok = 1;
     lfd = socket(AF_INET, SOCK_STREAM, 0);
