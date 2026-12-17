@@ -43,7 +43,7 @@ T16的WAD案例依[#30 WAD決議](plans/B/cross_team_integration.md)：本階段
 | b．Client載入另一份WAD | 收到`WAD_MISMATCH`後連線關閉，其他玩家不受影響 | D觀察Client，C確認Room |
 | c．`--wad`為非標準檔名、不存在或不可讀 | Server在fork前停止：印出欄位與原因、非0退出、無`B01_READY`、無殘留程序、port可重用 | B |
 | d．標準檔名但內容無效 | Room初始化失敗，以FATAL或控制EOF進入同一回收路徑，3秒內完成且無`B01_READY` | C、B |
-| e．標準檔名但不含E1M1（如`doom2.wad`） | Room初始化失敗，處理同d。沒有可合法使用的檔案時記為NOT RUN | C |
+| e．DOOM II系列標準檔名（`doom2.wad`、`plutonia.wad`、`tnt.wad`、`doom2f.wad`） | 已知限制，不列入通過條件：引擎依檔名設`gamemode = commercial`，改載`MAP01`而不會失敗。本階段部署須使用DOOM 1系列IWAD，T16以`doom1.wad`驗收 | C記錄，B在部署說明註明 |
 | f．固定map摘要 | Server與圖形Client的MAPSUMMARY完全一致 | C、D |
 
 圖形Client沿用D現有的選檔流程：launcher將`DOOMWADDIR`設為`--wad`所在目錄，Client依舊引擎檔名優先順序選檔，以實際載入檔案計算SHA-256。該目錄中優先順序最高的IWAD須為目標WAD，否則會被`WAD_MISMATCH`拒絕。

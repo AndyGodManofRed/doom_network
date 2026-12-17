@@ -68,10 +68,12 @@ int d_room_main(int control_fd, int epoll_fd, int data_fd[4],
 | 階段 | 主責與檢查 | 失敗時 |
 | --- | --- | --- |
 | ① Server 讀設定（fork 前） | B：`--wad` 須可讀、是一般檔案，檔名為引擎認得的 7 個標準名之一（與 `D_IdentifyIwad` 相同清單）。現行 `i_server.c` 只檢查可開啟，檔名檢查隨 B04b b3 的 B 端接線補上。 | 印出欄位與原因，非 0 退出。不開 listener、不 fork、不印 `B01_READY`。 |
-| ② Room 初始化 | C：b3 組引擎參數時傳 `-iwad <--wad 的路徑>`，不靠 `DOOMWADDIR` 選檔。引擎驗檔頭、E1M1 存在與出生點數量，再以同一路徑計算 SHA-256 填入 `room_config_t`。 | 依 B01 約定先回 `FATAL 03 03` 再結束。若 `I_Error` 直接結束程序，Master 由控制 EOF 或子程序退出進入同一條回收路徑。C 在 b3 確認能否在 `I_Error` 前送出 FATAL。 |
+| ② Room 初始化 | C：b3 組引擎參數時傳 `-iwad <--wad 的路徑>`，不靠 `DOOMWADDIR` 選檔。引擎驗檔頭，依檔名決定 `gamemode` 並載入設定的地圖，檢查出生點數量，再以同一路徑計算 SHA-256 填入 `room_config_t`。 | 依 B01 約定先回 `FATAL 03 03` 再結束。若 `I_Error` 直接結束程序，Master 由控制 EOF 或子程序退出進入同一條回收路徑。C 在 b3 確認能否在 `I_Error` 前送出 FATAL。 |
 | ③ 玩家加入 | C（已實作於 C03）：HELLO 的 `wad_sha256` 與 Room 不符時回 `WAD_MISMATCH`。 | 該連線收到 ERROR 後關閉，其他玩家不受影響。 |
 
 Master 在所有子程序 READY 前收到 FATAL、控制 EOF 或超過 3 秒，會回收全部子程序且不印 `B01_READY`；退出碼對照待 B06 定稿。C 以 headless 量測 E1M1 載入與百人生成約 106–113 ms，正式 Room 的初始化時間於 B04c 重測。
+
+**已知限制：DOOM II 系列檔名。** 7 個標準名中，`doom2.wad`、`plutonia.wad`、`tnt.wad`、`doom2f.wad` 會使引擎設定 `gamemode = commercial`，地圖改找 `MAP01`（`p_setup.c`），不會因為沒有 E1M1 而失敗。B 決定本階段維持 7 個標準名、不另外限制，部署須使用 DOOM 1 系列 IWAD（`doom1.wad`、`doom.wad`、`doomu.wad`），T16 以 `doom1.wad` 驗收。此行為依程式碼判讀，沒有合法的 DOOM II 檔案可實測。[#35 審查](https://github.com/AndyGodManofRed/doom_network/pull/35#pullrequestreview-6396914447)
 
 **部署限制。** A 的 launcher 把 Client 的 `DOOMWADDIR` 設為 `--wad` 所在目錄，Client 依舊引擎檔名優先順序選檔，並以實際載入檔案計算 SHA-256。該目錄中優先順序最高的 IWAD 必須就是目標 WAD，否則連線會被 `WAD_MISMATCH` 拒絕而不會用錯圖。T16 的案例與主責見[測試矩陣](../../06_test_delivery.md)。
 
