@@ -315,7 +315,12 @@ LG="$DOOMDIR/linux/loadgen"
 mkdir -p "$LG"
 CF="-std=gnu17 -O2 -g -Wall -Wextra -Werror -pthread"
 # shellcheck disable=SC2086
-if gcc $CF -o "$LG/run-1plus99" tools/run_1plus99.c >"$OUT/launcher_build.log" 2>&1 \
+# The launcher logs through n_log (A04/D06), so it needs libdnet.a too;
+# same libraries as tests/d06_launcher_smoke.sh. --log-dir below keeps
+# its JSONL logs in the evidence directory: the default is artifacts/
+# under the current directory, which is linuxdoom-1.10 here.
+if gcc $CF -o "$LG/run-1plus99" tools/run_1plus99.c \
+        linux/lib/libdnet.a -lcrypto -pthread >"$OUT/launcher_build.log" 2>&1 \
    && gcc $CF -o "$LG/doom-loadgen" n_loadgen.c n_lgstats.c n_lgbot.c n_lgproto_dnet.c \
         linux/lib/libdnet.a -lcrypto -pthread -lm >>"$OUT/launcher_build.log" 2>&1 && [ -x "$MOCK" ]; then
     "$MOCK" --port "$PORT" --wad "$WAD" --expected-players 2 >"$OUT/launch.mock" 2>&1 &
@@ -323,7 +328,7 @@ if gcc $CF -o "$LG/run-1plus99" tools/run_1plus99.c >"$OUT/launcher_build.log" 2
     for _ in $(seq 1 50); do grep -q MOCK_READY "$OUT/launch.mock" && break; sleep 0.1; done
     "$LG/run-1plus99" --client "$BIN" --loadgen "$LG/doom-loadgen" --port "$PORT" --wad "$WAD" \
         --display "$DISP" --bots 1 --expect-players 2 --duration 5 --warmup 0 --ready-timeout 20 \
-        --out "$OUT/launch" >"$OUT/launch.out" 2>&1
+        --out "$OUT/launch" --log-dir "$OUT/launch-logs" >"$OUT/launch.out" 2>&1
     rc=$?
     kill "$MOCKPID" 2>/dev/null; wait "$MOCKPID" 2>/dev/null; MOCKPID=""
     L="$OUT/launch/launcher.log"; C="$OUT/launch/client.log"
