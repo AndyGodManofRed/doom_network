@@ -114,6 +114,25 @@ typedef struct
     unsigned		countdown_ms;	// as sent, not counted down here
 } i_netroom_t;
 
+// D04: one decoded COMBAT_EVENT (03_protocol_v1.md), copied field by
+// field from libdnet's dnet_combat_event_t by the network thread. Not a
+// wire format. Display only: the world state comes from snapshots.
+#define I_NETCOMBAT_HIT		1
+#define I_NETCOMBAT_KILL	2
+#define I_NETCOMBAT_RESPAWN	3
+#define I_NETCOMBAT_NOBODY	65535	// attacker of a respawn
+typedef struct
+{
+    unsigned		event_id;
+    unsigned		server_tick;
+    unsigned short	attacker;
+    unsigned short	victim;
+    unsigned		victim_life_id;
+    unsigned short	damage;
+    unsigned short	health_after;
+    unsigned short	kind;		// I_NETCOMBAT_*
+} i_netcombat_t;
+
 typedef struct
 {
     unsigned long	snap_published;
@@ -128,6 +147,11 @@ typedef struct
     int			overflow;	// a reliable event was lost
     int			started;
     int			joined;
+    // D04: the combat event queue
+    unsigned long	cb_pushed;
+    unsigned long	cb_taken;
+    unsigned long	cb_dropped;	// oldest overwritten by a burst
+    unsigned		cb_highwater;
 
     // TCP source. Owned by the network thread while it runs, so these
     // are only filled in once the thread has been joined.
@@ -209,6 +233,11 @@ boolean I_NetClientGetRoom (i_netroom_t* out);
 // Non-blocking. Each returns true when it filled its argument.
 boolean I_NetClientGetSnapshot (d_snapshot_t* out);
 boolean I_NetClientGetEvent (i_netevent_t* out);
+
+// D04: the oldest COMBAT_EVENT not taken yet. These are not reliable
+// events: a burst larger than the queue overwrites the oldest ones, which
+// is counted in cb_dropped and never ends the session.
+boolean I_NetClientGetCombat (i_netcombat_t* out);
 
 // True once a reliable event was lost because the event queue was full.
 // The link must then be treated as broken, like I_NETEV_DOWN.

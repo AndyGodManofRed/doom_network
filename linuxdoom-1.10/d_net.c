@@ -619,7 +619,11 @@ static const statenum_t	client_wposestate[D_NUMWPOSES] =
 // Per-player presentation memory, main thread only.
 static unsigned	client_life[MAXPLAYERS];
 static boolean	client_lifeknown[MAXPLAYERS];
-static boolean	client_unlinked[MAXPLAYERS];	// hidden while waiting_spawn
+static boolean	client_unlinked[MAXPLAYERS];	// in no sector/blockmap list
+// D04
+static boolean	client_hidden[MAXPLAYERS];	// has an object, but was not
+						// in the newest snapshot
+static boolean	client_lifealive[MAXPLAYERS];	// alive when last seen
 
 static struct
 {
@@ -673,6 +677,88 @@ static struct
     int		roomlines;
     int		cancels;
 } client_join = { -1, 0, 0, 0, 0 };
+
+// D04: players added and hidden at run time, combat HUD. Main thread only.
+// Largest ammo number the status bar is given (its widget has 3 digits).
+#define CLIENT_AMMO_SHOWN_MAX	999
+#define CLIENT_AMMO_UNLIMITED	65535
+// A line about other players does not replace one about ourselves that
+// is younger than this.
+#define CLIENT_OWNMSG_TICS	(2*TICRATE)
+static boolean	client_camerapending;	// our slot had no object at WELCOME
+static int	client_killssnap;	// our kills in the newest snapshot
+static int	client_killsev;		// KILL events of ours since the start
+static char	client_combatmsg[80];	// players[].message points here
+static int	client_ownmsgtime;	// I_GetTime of the last line about us
+static boolean	client_ownmsgset;
+static struct
+{
+    int		present;		// players in the newest snapshot
+    int		peakpresent;
+    int		spawned;		// objects created at run time
+    int		reused;			// came back into a kept object
+    int		hides;
+    int		selfmissing;		// snapshots without our own record
+    int		liferesets;
+    int		lifeskips;		// new life_id without a death seen
+    int		cameralate;		// view moved once our object existed
+    int		netgameseen;		// must stay 0
+    int		events;
+    int		hits;
+    int		kills;
+    int		respawns;
+    int		stale;			// for a life that is already over
+    int		bad;			// player id or kind out of range
+    int		damagetaken;
+    int		damagepeak;
+    int		ammo;
+    int		ammounlimited;
+    int		ammoclamped;
+    int		hudmsgs;
+    int		deferred;		// own hits kept for a life not shown yet
+    int		deferapplied;		// their damage, added when it came
+    int		deferdropped;		// their damage, for a life never shown
+} client_d04;
+
+// D04: damage to a life of ours that no snapshot has shown yet. Adding
+// it at once would flash the screen of the previous life, and the reset
+// for the new life would then wipe it. One life is kept, the newest.
+static struct
+{
+    boolean	valid;
+    unsigned	life;
+    int		damage;
+} client_pending;
+
+static boolean D_ClientCamera (int id);
+
+
+//
+// D_ClientPendingDamage
+// Called when a snapshot has just set our own life_id, after any reset
+// for a new life: now the kept damage is either due or will never be.
+//
+static void D_ClientPendingDamage (int id)
+{
+    player_t*	p = &players[id];
+
+    if (!client_pending.valid || client_pending.life > client_life[id])
+	return;
+
+    if (client_pending.life == client_life[id])
+    {
+	client_d04.deferapplied += client_pending.damage;
+	client_d04.damagetaken += client_pending.damage;
+	p->damagecount += client_pending.damage;
+	if (p->damagecount > 100)
+	    p->damagecount = 100;	// same cap as P_DamageMobj
+	if (p->damagecount > client_d04.damagepeak)
+	    client_d04.damagepeak = p->damagecount;
+    }
+    else
+	client_d04.deferdropped += client_pending.damage;
+    client_pending.valid = false;
+}
 
 #define CLIENT_END_TICLIMIT	0
 #define CLIENT_END_SIGNAL	1
@@ -786,6 +872,168 @@ static void D_ClientCheckLink (mobj_t* mo)
 
 
 //
+// D_ClientResetPlayer
+// D04: nothing of an earlier life or an earlier visit may be drawn. The
+// object leaves every list (with its OLD coordinates) and stands still;
+// the caller links it again at the position of the new snapshot.
+//
+static void D_ClientResetPlayer (int id)
+{
+    player_t*	p = &players[id];
+    mobj_t*	mo = p->mo;
+    state_t*	st = &states[S_PLAY];
+
+    if (!client_unlinked[id])
+	P_UnsetThingPosition (mo);
+    client_unlinked[id] = true;
+
+    mo->state = st;
+    mo->sprite = st->sprite;
+    mo->frame = st->frame;
+    mo->tics = -1;
+    mo->momx = mo->momy = mo->momz = 0;
+
+    p->damagecount = 0;
+    p->bonuscount = 0;
+    p->extralight = 0;
+    p->fixedcolormap = 0;
+    p->attacker = NULL;
+    p->viewheight = VIEWHEIGHT;
+    p->deltaviewheight = 0;
+    p->psprites[ps_weapon].state = NULL;
+    p->psprites[ps_flash].state = NULL;
+}
+
+
+//
+// D_ClientAddPlayer
+// D04: the first snapshot that names a player creates its object, with
+// the engine's own spawn function (C04: any player number, colour from
+// playernum & 3). The object is returned in no list; the caller links it.
+// netgame stays false: nothing here starts the old P2P code.
+//
+static mobj_t* D_ClientAddPlayer (const d_snap_player_t* rec)
+{
+    mapthing_t	spot;
+    mobj_t*	mo;
+    mobj_t*	view;
+    fixed_t	x = rec->x;
+    fixed_t	y = rec->y;
+    fixed_t	z = rec->z;
+    angle_t	angle = rec->angle;
+    int		id = rec->player_id;
+
+    if (netgame)
+    {
+	client_d04.netgameseen++;
+	return NULL;
+    }
+
+    // The position of a player who waits for a spawn is a placeholder.
+    // Put the object where the view is: if this is our own slot the
+    // view moves onto it without a jump.
+    view = players[consoleplayer].mo;
+    if ((rec->flags & D_SNAPF_WAITING_SPAWN) && view)
+    {
+	x = view->x;
+	y = view->y;
+	z = view->z;
+	angle = view->angle;
+    }
+
+    // A map thing has whole map units and 45 degree steps only; the
+    // exact values follow below.
+    memset (&spot, 0, sizeof(spot));
+    spot.x = x >> FRACBITS;
+    spot.y = y >> FRACBITS;
+
+    playeringame[id] = true;	// P_SpawnPlayerAt ignores other players
+    P_SpawnPlayerAt (id, &spot);
+    mo = players[id].mo;
+    if (!mo)
+    {
+	playeringame[id] = false;
+	return NULL;
+    }
+
+    P_UnsetThingPosition (mo);	// still at the coordinates of the spot
+    client_unlinked[id] = true;
+    client_hidden[id] = false;
+    client_lifeknown[id] = false;
+    mo->x = x;
+    mo->y = y;
+    mo->z = z;
+    mo->angle = angle;
+    mo->subsector = R_PointInSubsector (x, y);
+    return mo;
+}
+
+
+//
+// D_ClientHidePlayer
+// D04: a player the newest snapshot no longer names. P_RemoveMobj would
+// leave the object to the thinker list, which the client never runs, and
+// players[].mo pointing at memory waiting to be freed. So the object is
+// kept: out of every list (not drawn), and used again if the same
+// player_id comes back.
+//
+static void D_ClientHidePlayer (int id)
+{
+    if (!client_unlinked[id])
+	P_UnsetThingPosition (players[id].mo);
+    client_unlinked[id] = true;
+    client_hidden[id] = true;
+    client_lifeknown[id] = false;
+    client_d04.hides++;
+
+    // The renderer and the status bar read players[consoleplayer]: the
+    // view stays where it is, with its object.
+    if (id == consoleplayer)
+	client_d04.selfmissing++;
+    else
+	playeringame[id] = false;
+}
+
+
+//
+// D_ClientSelfStatus
+// D04: what the status bar shows about ourselves, from the snapshot.
+//
+static void
+D_ClientSelfStatus
+( player_t*			p,
+  const d_snap_player_t*	rec )
+{
+    int		v;
+
+    p->readyweapon = wp_pistol;
+    p->weaponowned[wp_pistol] = true;
+
+    if (rec->ammo == CLIENT_AMMO_UNLIMITED)
+    {
+	// Protocol v1: 65535 is "unlimited", not a count. Show a full
+	// clip store instead of a number the widget cannot hold.
+	v = p->maxammo[am_clip] > 0 ? p->maxammo[am_clip] : 200;
+	client_d04.ammounlimited = 1;
+    }
+    else
+    {
+	v = rec->ammo;
+	if (v > CLIENT_AMMO_SHOWN_MAX)
+	{
+	    v = CLIENT_AMMO_SHOWN_MAX;
+	    client_d04.ammoclamped++;
+	}
+	client_d04.ammounlimited = 0;
+    }
+    p->ammo[am_clip] = v;
+    client_d04.ammo = v;
+
+    client_killssnap = rec->kills;
+}
+
+
+//
 // D_ClientApplyPlayer
 //
 static void
@@ -801,40 +1049,63 @@ D_ClientApplyPlayer
 
     id = rec->player_id;
     p = &players[id];
+
+    if (!p->mo)
+    {
+	// D04: seen for the first time.
+	if (!D_ClientAddPlayer (rec))
+	{
+	    client_stats.unknownplayers++;
+	    return;
+	}
+	client_d04.spawned++;
+    }
+    else if (client_hidden[id])
+    {
+	// D04: back after being away. Same object, nothing else kept.
+	playeringame[id] = true;
+	client_hidden[id] = false;
+	D_ClientResetPlayer (id);
+	client_d04.reused++;
+    }
     mo = p->mo;
 
-    // Adding and removing players at run time belongs to D04.
-    if (!playeringame[id] || !mo)
-    {
-	client_stats.unknownplayers++;
-	return;
-    }
+    alive = (rec->flags & D_SNAPF_ALIVE) != 0;
 
-    // A new life_id is a new character: forget the corpse.
+    // A new life_id is a new character: forget the corpse, also when no
+    // death or waiting_spawn was seen in between.
     if (client_lifeknown[id] && client_life[id] != rec->life_id)
+    {
 	client_stats.respawns++;
+	if (client_lifealive[id])
+	    client_d04.lifeskips++;
+	D_ClientResetPlayer (id);
+	client_d04.liferesets++;
+    }
     client_life[id] = rec->life_id;
     client_lifeknown[id] = true;
-
-    alive = (rec->flags & D_SNAPF_ALIVE) != 0;
+    client_lifealive[id] = alive;
+    if (id == (client_selfid >= 0 ? client_selfid : consoleplayer))
+	D_ClientPendingDamage (id);
 
     // Unlink with the OLD coordinates, move, then link again so the
     // sector thing list and the blockmap always match the position.
     if (!client_unlinked[id])
 	P_UnsetThingPosition (mo);
 
-    mo->x = rec->x;
-    mo->y = rec->y;
-    mo->z = rec->z;
-    mo->angle = rec->angle;
-
     if (rec->flags & D_SNAPF_WAITING_SPAWN)
     {
 	// Not in the world: keep it out of every list so it is not drawn.
+	// Its coordinates are a placeholder, so the object (and, for
+	// ourselves, the view) stays at the last real position.
 	client_unlinked[id] = true;
     }
     else
     {
+	mo->x = rec->x;
+	mo->y = rec->y;
+	mo->z = rec->z;
+	mo->angle = rec->angle;
 	P_SetThingPosition (mo);
 	client_unlinked[id] = false;
 	mo->floorz = mo->subsector->sector->floorheight;
@@ -854,6 +1125,7 @@ D_ClientApplyPlayer
     mo->health = rec->health;
     p->health = rec->health;
     p->playerstate = alive ? PST_LIVE : PST_DEAD;
+    p->killcount = rec->kills;
 
     if (!self)
 	return;
@@ -878,15 +1150,19 @@ D_ClientApplyPlayer
     p->psprites[ps_flash].sx = FRACUNIT;
     p->psprites[ps_flash].sy = CLIENT_WEAPONTOP;
     p->extralight = st ? 1 : 0;
+
+    D_ClientSelfStatus (p, rec);
 }
 
 
 //
 // D_ApplySnapshot
-// Main thread only.
+// Main thread only. A snapshot is the complete list of players: who is
+// new gets an object, who is missing is hidden.
 //
 boolean D_ApplySnapshot (const d_snapshot_t* snap)
 {
+    boolean	seen[MAXPLAYERS];
     int		i;
 
     if (!D_ClientValidSnapshot (snap))
@@ -898,9 +1174,33 @@ boolean D_ApplySnapshot (const d_snapshot_t* snap)
 	return false;
     }
 
+    memset (seen, 0, sizeof(seen));
     for (i=0 ; i<snap->player_count ; i++)
+    {
+	seen[snap->players[i].player_id] = true;
 	D_ClientApplyPlayer (&snap->players[i],
 			     snap->players[i].player_id == snap->self_id);
+    }
+
+    // D04: WELCOME gave us a slot that had no object then. Move the view
+    // before the absent players are hidden, so that the slot it leaves
+    // is treated like any other.
+    if (client_camerapending && client_selfid >= 0
+	&& client_selfid < MAXPLAYERS && seen[client_selfid]
+	&& players[client_selfid].mo)
+    {
+	client_camerapending = false;
+	if (D_ClientCamera (client_selfid))
+	    client_d04.cameralate++;
+    }
+
+    client_d04.present = snap->player_count;
+    if (client_d04.present > client_d04.peakpresent)
+	client_d04.peakpresent = client_d04.present;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (!seen[i] && players[i].mo && !client_hidden[i])
+	    D_ClientHidePlayer (i);
 
     client_stats.applied++;
     return true;
@@ -1102,6 +1402,7 @@ static void D_ClientFinish (int reason)
 {
     i_netstats_t	ns;
     int			i;
+    int			colorerrors = 0;
 
     // Stop and join the network thread before anything is torn down.
     I_NetClientStop ();
@@ -1126,6 +1427,14 @@ static void D_ClientFinish (int reason)
 		    players[i].mo->z >> FRACBITS,
 		    players[i].health, client_life[i],
 		    (int)(players[i].mo->state - states));
+
+    // D04: every player object, shown or hidden, must carry the colour
+    // C04 gives its number (playernum & 3) and no other flag bit of it.
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (players[i].mo
+	    && (players[i].mo->flags & MF_TRANSLATION)
+	       != ((i & 3) << MF_TRANSSHIFT))
+	    colorerrors++;
 
     if (client_threadsource)
     {
@@ -1178,6 +1487,39 @@ static void D_ClientFinish (int reason)
 		    client_roomknown ? client_room.phase : -1,
 		    client_join.roomlines, client_join.cancels);
 	    printf ("d03 room: %s\n", client_roommsg);
+	    printf ("d04 summary: present=%d peak_present=%d spawned=%d"
+		    " reused=%d hidden=%d self_missing=%d life_resets=%d"
+		    " life_skips=%d camera_late=%d view_player=%d view_x=%d"
+		    " view_y=%d view_unlinked=%d events=%d ev_queued=%lu"
+		    " ev_dropped=%lu ev_highwater=%u hits=%d kills=%d"
+		    " respawns=%d stale=%d bad=%d self_kills=%d"
+		    " damage_taken=%d damage_peak=%d damagecount=%d ammo=%d"
+		    " ammo_unlimited=%d ammo_clamped=%d hud_msgs=%d"
+		    " netgame_seen=%d color_errors=%d dmg_deferred=%d"
+		    " dmg_applied=%d dmg_discarded=%d dmg_pending=%d\n",
+		    client_d04.present, client_d04.peakpresent,
+		    client_d04.spawned, client_d04.reused, client_d04.hides,
+		    client_d04.selfmissing, client_d04.liferesets,
+		    client_d04.lifeskips, client_d04.cameralate,
+		    consoleplayer,
+		    players[consoleplayer].mo
+			? players[consoleplayer].mo->x >> FRACBITS : 0,
+		    players[consoleplayer].mo
+			? players[consoleplayer].mo->y >> FRACBITS : 0,
+		    client_unlinked[consoleplayer],
+		    client_d04.events, ns.cb_pushed, ns.cb_dropped,
+		    ns.cb_highwater, client_d04.hits, client_d04.kills,
+		    client_d04.respawns, client_d04.stale, client_d04.bad,
+		    client_killsev > client_killssnap
+			? client_killsev : client_killssnap,
+		    client_d04.damagetaken, client_d04.damagepeak,
+		    players[consoleplayer].damagecount, client_d04.ammo,
+		    client_d04.ammounlimited, client_d04.ammoclamped,
+		    client_d04.hudmsgs, client_d04.netgameseen, colorerrors,
+		    client_d04.deferred, client_d04.deferapplied,
+		    client_d04.deferdropped,
+		    client_pending.valid ? client_pending.damage : 0);
+	    printf ("d04 hud: %s\n", client_combatmsg);
 	}
     }
     // stdout may be a pipe (the launcher): do not leave this buffered.
@@ -1192,21 +1534,23 @@ static void D_ClientFinish (int reason)
 
 //
 // D03: the view follows the slot the room gave us. Called on the main
-// thread with the level loaded. A slot without a player object here
-// (MAXPLAYERS is 100 since C04, but only the players of the loaded level
-// have one; adding the others is D04) must not become consoleplayer:
-// the renderer and the status bar dereference
-// players[consoleplayer].mo.
+// thread with the level loaded. The renderer and the status bar
+// dereference players[consoleplayer].mo, so a slot becomes the view only
+// once it has an object.
+// D04: any slot 0..99 can have one. At WELCOME ours often has none yet;
+// the view then stays where it is and D_ApplySnapshot calls this again
+// when a snapshot has brought the object. Returns true when the view is
+// on id.
 //
-static void D_ClientCamera (int id)
+static boolean D_ClientCamera (int id)
 {
     if (id < 0 || id >= MAXPLAYERS || !playeringame[id] || !players[id].mo)
     {
 	client_join.camerarefused++;
-	printf ("D_ClientCamera: player_id %d has no player object in"
-		" this build, the view stays on player %d\n",
+	printf ("D_ClientCamera: player_id %d has no player object yet,"
+		" the view stays on player %d\n",
 		id, consoleplayer);
-	return;
+	return false;
     }
 
     if (id != consoleplayer)
@@ -1218,6 +1562,7 @@ static void D_ClientCamera (int id)
     }
     client_join.camera = id;
     printf ("D_ClientCamera: view on player %d\n", id);
+    return true;
 }
 
 // One status text, on the console and in the HUD message line.
@@ -1388,7 +1733,7 @@ D_ClientThreadTic
 	    printf ("D_ClientThreadTic: WELCOME, player_id %d\n", ev.code);
 	    client_selfid = ev.code;
 	    client_session = ev.arg;
-	    D_ClientCamera (client_selfid);
+	    client_camerapending = !D_ClientCamera (client_selfid);
 	    break;
 
 	  case I_NETEV_READY_ACK:
@@ -1441,6 +1786,161 @@ D_ClientThreadTic
 
 
 //
+// D04: one line in the HUD message slot. During the lobby the slot
+// belongs to D_ClientRoomTic, so nothing is posted before MATCH_START.
+// own: the line is about ourselves.
+//
+static void D_ClientCombatSay (const char* msg, boolean own)
+{
+    int		now = I_GetTime ();
+
+    if (!client_matchstarted)
+	return;
+    if (!own && client_ownmsgset
+	&& now - client_ownmsgtime < CLIENT_OWNMSG_TICS)
+	return;
+
+    strcpy (client_combatmsg, msg);
+    players[consoleplayer].message = client_combatmsg;
+    client_d04.hudmsgs++;
+    if (own)
+    {
+	client_ownmsgtime = now;
+	client_ownmsgset = true;
+    }
+}
+
+//
+// D_ClientCombatTic
+// D04: takes every COMBAT_EVENT the network thread queued. They change
+// nothing in the world (the snapshot does that): a line of text, the
+// red flash, and the kill count until the next snapshot confirms it.
+// An event names the life it happened to. When the snapshot already
+// shows a later life of that player the event is old and is dropped, so
+// a hit on the previous life cannot flash the screen of the new one.
+// A hit on a life of ours that the snapshot does not show yet waits in
+// client_pending, so it cannot flash the screen of the old life either.
+// Nothing is printed here: with a hundred players that would be a
+// steady stream into the launcher's pipe.
+//
+static void D_ClientCombatTic (void)
+{
+    i_netcombat_t	ev;
+    char		msg[80];
+    player_t*		p;
+    int			self;
+    int			kills;
+
+    self = client_selfid >= 0 ? client_selfid : consoleplayer;
+    p = &players[self];
+
+    if (p->damagecount > 0)
+	p->damagecount--;
+
+    while (I_NetClientGetCombat (&ev))
+    {
+	client_d04.events++;
+
+	if (ev.victim >= MAXPLAYERS
+	    || ev.kind < I_NETCOMBAT_HIT || ev.kind > I_NETCOMBAT_RESPAWN
+	    || (ev.kind != I_NETCOMBAT_RESPAWN && ev.attacker >= MAXPLAYERS))
+	{
+	    client_d04.bad++;
+	    continue;
+	}
+	if (client_lifeknown[ev.victim]
+	    && ev.victim_life_id < client_life[ev.victim])
+	{
+	    client_d04.stale++;
+	    continue;
+	}
+
+	if (ev.kind != I_NETCOMBAT_RESPAWN && ev.victim == self
+	    && (!client_lifeknown[self]
+		|| ev.victim_life_id > client_life[self]))
+	{
+	    // A life the snapshot has not shown yet: see client_pending.
+	    client_d04.deferred++;
+	    if (!client_pending.valid
+		|| ev.victim_life_id > client_pending.life)
+	    {
+		if (client_pending.valid)
+		    client_d04.deferdropped += client_pending.damage;
+		client_pending.valid = true;
+		client_pending.life = ev.victim_life_id;
+		client_pending.damage = 0;
+	    }
+	    if (ev.victim_life_id == client_pending.life)
+	    {
+		client_pending.damage += ev.damage;
+		if (client_pending.damage > 100)
+		    client_pending.damage = 100;
+	    }
+	    else
+		client_d04.deferdropped += ev.damage;
+	}
+	else if (ev.kind != I_NETCOMBAT_RESPAWN && ev.victim == self)
+	{
+	    client_d04.damagetaken += ev.damage;
+	    p->damagecount += ev.damage;
+	    if (p->damagecount > 100)
+		p->damagecount = 100;	// same cap as P_DamageMobj
+	    if (p->damagecount > client_d04.damagepeak)
+		client_d04.damagepeak = p->damagecount;
+	}
+
+	if (ev.kind == I_NETCOMBAT_KILL && ev.attacker == self
+	    && ev.victim != self)
+	    client_killsev++;
+	// The snapshot is the authority; events only run ahead of it.
+	kills = client_killsev > client_killssnap ? client_killsev
+						  : client_killssnap;
+
+	switch (ev.kind)
+	{
+	  case I_NETCOMBAT_HIT:
+	    client_d04.hits++;
+	    if (ev.victim == self)
+	    {
+		sprintf (msg, "HIT BY PLAYER %d -%d HP %d", ev.attacker,
+			 ev.damage, ev.health_after);
+		D_ClientCombatSay (msg, true);
+	    }
+	    else if (ev.attacker == self)
+	    {
+		sprintf (msg, "HIT PLAYER %d -%d", ev.victim, ev.damage);
+		D_ClientCombatSay (msg, true);
+	    }
+	    break;
+
+	  case I_NETCOMBAT_KILL:
+	    client_d04.kills++;
+	    if (ev.victim == self)
+		sprintf (msg, "KILLED BY PLAYER %d - KILLS %d",
+			 ev.attacker, kills);
+	    else if (ev.attacker == self)
+		sprintf (msg, "KILLED PLAYER %d - KILLS %d",
+			 ev.victim, kills);
+	    else
+		sprintf (msg, "PLAYER %d KILLED PLAYER %d",
+			 ev.attacker, ev.victim);
+	    D_ClientCombatSay (msg, ev.victim == self || ev.attacker == self);
+	    break;
+
+	  case I_NETCOMBAT_RESPAWN:
+	    client_d04.respawns++;
+	    if (ev.victim == self)
+	    {
+		sprintf (msg, "RESPAWNED - KILLS %d", kills);
+		D_ClientCombatSay (msg, true);
+	    }
+	    break;
+	}
+    }
+}
+
+
+//
 // D_ClientTic
 // One client tic: input, newest snapshot, HUD. No G_Ticker/P_Ticker.
 //
@@ -1475,6 +1975,9 @@ static void D_ClientTic (void)
 	    D_ApplySnapshot (&snap);
 	if (client_threadsource && D_ClientThreadTic (&cmd, &snap))
 	    D_ApplySnapshot (&snap);
+	// After the snapshot, so that the newest life_ids are known.
+	if (client_tcpsource)
+	    D_ClientCombatTic ();
 
 	// Before the first snapshot there is still something to draw.
 	p = &players[consoleplayer];
@@ -1603,7 +2106,9 @@ static void D_ClientStartTcp (const char* host, int port)
 	client_holdready = 0;
 
     // Same start as D01: load E1M1 directly, two player objects, no
-    // monsters. More than two players is D04.
+    // monsters. D04: every other player gets its object from the first
+    // snapshot that names it, and these two are hidden like anyone else
+    // when a snapshot does not.
     autostart = true;
     nomonsters = true;
     playeringame[0] = playeringame[1] = true;
