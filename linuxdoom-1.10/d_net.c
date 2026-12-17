@@ -27,6 +27,7 @@ static const char rcsid[] = "$Id: d_net.c,v 1.3 1997/02/03 22:01:47 b1 Exp $";
 
 
 #include "m_menu.h"
+#include "w_wad.h"
 #include "i_system.h"
 #include "i_video.h"
 #include "i_net.h"
@@ -976,11 +977,12 @@ static void D_ClientLogSecond (void)
 #define CLIENT_END_SENDQ	8
 #define CLIENT_END_SHUTDOWN	9	// the server is stopping: not a failure
 #define CLIENT_END_SERVERERR	10
+#define CLIENT_END_QUIT		11	// Quit Game in the menu
 static const char*	client_endnames[] =
 {
     "ticlimit", "signal", "link_down", "event_overflow",
     "connect_failed", "handshake_failed", "wad_mismatch", "proto_error",
-    "sendq_full", "server_shutdown", "server_error"
+    "sendq_full", "server_shutdown", "server_error", "quit"
 };
 static const char*	client_tcpstates[] =
 {
@@ -993,7 +995,8 @@ static boolean D_ClientEndIsFailure (int reason)
 {
     return reason != CLIENT_END_TICLIMIT
 	&& reason != CLIENT_END_SIGNAL
-	&& reason != CLIENT_END_SHUTDOWN;
+	&& reason != CLIENT_END_SHUTDOWN
+	&& reason != CLIENT_END_QUIT;
 }
 
 // I_NETEND_* of the TCP source -> CLIENT_END_*
@@ -1677,11 +1680,25 @@ static void D_ClientRenderSummary (void)
 // Prints the evidence line for tests/d01_fakesnap_smoke.sh and exits.
 // Plain exit like the headless loop: I_Quit would also rewrite ~/.doomrc.
 //
-static void D_ClientFinish (int reason)
+// D07: set when the summaries were printed and the logger was closed.
+// Both happen once in the life of the process, whichever way it ends.
+static boolean	client_reported;
+
+//
+// D_ClientReport
+// The end of a session, short of leaving the process: joins the network
+// thread, prints the summary lines, writes the exit summary record and
+// closes the logger. A second call does nothing.
+//
+static void D_ClientReport (int reason)
 {
     i_netstats_t	ns;
     int			i;
     int			colorerrors = 0;
+
+    if (client_reported)
+	return;
+    client_reported = true;
 
     // Stop and join the network thread before anything is torn down.
     I_NetClientStop ();
@@ -1810,6 +1827,7 @@ static void D_ClientFinish (int reason)
 	n_log_stats_t	ls;
 	n_log_counter_t	c[8];
 	int		r;
+	long long	t0;
 
 	memset (&ls, 0, sizeof(ls));
 	n_log_get_stats (I_NetLogHandle (), &ls);
@@ -1834,11 +1852,22 @@ static void D_ClientFinish (int reason)
 		     "client", "client_exit_summary", client_endnames[reason],
 		     D_ClientEndIsFailure (reason) ? 3 : 0, c, 8);
 	client_d07.open = false;
-	r = I_NetLogClose (&ls);
-	printf ("d07 summary: close=%d enqueued=%llu written=%llu"
+	t0 = D_ClientNowUs ();
+	r = I_NetLogClose (&ls);		// waits two seconds at most
+	// On stdout: the logger's console is stderr, and a stderr nobody
+	// reads is one way to get here.
+	if (r == N_LOG_TIMEOUT)
+	    printf ("d07 logger: close timed out after %d ms, %lu records"
+		    " not written; the log file may be incomplete\n",
+		    I_NETLOG_CLOSE_MS, (unsigned long)ls.close_pending);
+	else if (r != N_LOG_OK)
+	    printf ("d07 logger: close failed, result %d\n", r);
+	printf ("d07 summary: close=%d close_ms=%lld enqueued=%llu"
+		" written=%llu"
 		" dropped=%llu suppressed=%llu queue_peak=%lu"
 		" io_failures=%llu degraded=%llu close_pending=%lu\n",
-		r, (unsigned long long)ls.enqueued,
+		r, (D_ClientNowUs () - t0) / 1000,
+		(unsigned long long)ls.enqueued,
 		(unsigned long long)ls.written,
 		(unsigned long long)(ls.dropped[N_LOG_DEBUG]
 		    + ls.dropped[N_LOG_INFO] + ls.dropped[N_LOG_WARN]
@@ -1851,10 +1880,50 @@ static void D_ClientFinish (int reason)
     }
     // stdout may be a pipe (the launcher): do not leave this buffered.
     fflush (stdout);
+}
 
+static void D_ClientFinish (int reason)
+{
+    D_ClientReport (reason);
     I_ShutdownSound ();
     I_ShutdownGraphics ();
     exit (D_ClientEndIsFailure (reason) ? 3 : 0);
+}
+
+//
+// D_ClientProcessEvents
+// D_ProcessEvents of d_main.c, with one more thing looked at before each
+// event: the 'y' that answers the menu's Quit Game question. M_Responder
+// would hand it to M_QuitResponse and I_Quit, which leave the process
+// without coming back here: no exit summary, the logger not closed. (On
+// a 64-bit build they do not even get that far: M_SaveDefaults, called by
+// I_Quit, dies writing a string default through a pointer cut to 32
+// bits.) So the session ends here, the way every other ending does.
+// The config file is not written and the quit sound is not played.
+//
+extern int	messageToPrint;			// m_menu.c
+extern void	(*messageRoutine)(int response);
+void M_QuitResponse (int ch);
+
+static void D_ClientProcessEvents (void)
+{
+    event_t*	ev;
+
+    // IF STORE DEMO, DO NOT ACCEPT INPUT (as D_ProcessEvents)
+    if (gamemode == commercial && W_CheckNumForName ("map01") < 0)
+	return;
+
+    for ( ; eventtail != eventhead ;
+	  eventtail = (eventtail + 1) & (MAXEVENTS-1))
+    {
+	ev = &events[eventtail];
+	if (messageToPrint && messageRoutine == M_QuitResponse
+	    && ev->type == ev_keydown && ev->data1 == 'y')
+	    D_ClientFinish (CLIENT_END_QUIT);
+	if (M_Responder (ev))
+	    continue;               // menu ate the event
+	G_Responder (ev);
+    }
 }
 
 
@@ -2282,7 +2351,12 @@ static void D_ClientTic (void)
 	D_ClientFinish (CLIENT_END_SIGNAL);
 
     I_StartTic ();
-    D_ProcessEvents ();
+    // D07: only the connected client ends its session on Quit Game here;
+    // the fake sources keep the engine's own loop.
+    if (client_tcpsource)
+	D_ClientProcessEvents ();
+    else
+	D_ProcessEvents ();
     G_BuildTiccmd (&cmd);	// only the fake sources read it
     maketic++;
 
@@ -2501,8 +2575,12 @@ static void D_ClientStartTcp (const char* host, int port)
 	    root = myargv[p+1];
 	r = I_NetLogOpen (root);
 	client_d07.open = I_NetLogHandle () != NULL;
-	printf ("D_ClientCheckParms: logger result %d, root %s\n",
-		r, root && *root ? root : "artifacts");
+	// Where the root came from, never the path itself: A's launcher
+	// reads this output for its ready word, and a directory may be
+	// called anything, that word included.
+	printf ("D_ClientCheckParms: logger result %d, root from %s\n",
+		r, p && p < myargc-1 ? "-logroot"
+		   : root && *root ? "DNET_LOG_ROOT" : "the default");
 	client_d07.last = D_ClientNowUs ();
 	client_d07.next = client_d07.last + 1000000;
 	c[0].name = "port";

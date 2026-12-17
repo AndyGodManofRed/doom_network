@@ -265,6 +265,7 @@ void I_NetClientGetStats (i_netstats_t* out);
 // seconds for the logger to write what is queued.
 struct n_log;
 struct n_log_stats;
+#define I_NETLOG_CLOSE_MS	2000
 int I_NetLogOpen (const char* root);
 struct n_log* I_NetLogHandle (void);
 int I_NetLogClose (struct n_log_stats* final);

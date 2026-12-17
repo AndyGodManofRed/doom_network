@@ -1760,7 +1760,7 @@ int I_NetLogClose (struct n_log_stats* final)
     // Only with no network thread left that could still emit.
     if (!netlog || (netlink_ready && !netlink.joined))
 	return N_LOG_ERR_INVALID;
-    return n_log_close (&netlog, 2000, final);
+    return n_log_close (&netlog, I_NETLOG_CLOSE_MS, final);
 }
 
 // The queues and the wake pipe stay valid afterwards so the counters can
