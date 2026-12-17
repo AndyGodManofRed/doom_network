@@ -335,16 +335,22 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     # missing log fails the check, never passes it as "nothing found".
     # I_Error prints "Error: " first; z_zone.h's macro says "Z_CT at".
     TSRUNS="crowd churn life combat early flood cam7 cam99"
-    have=0 n=0 z=0
+    # A sanitizer report is not only "WARNING:": a crash it catches ends
+    # with "SUMMARY: ThreadSanitizer: stack-overflow ..." after an "ERROR:"
+    # line, and "FATAL:" is its own failure.
+    have=0 n=0 z=0 ts=0 tf=0
     for r in $TSRUNS; do
         f="$OUT/tsan_$r.log"
         [ -s "$f" ] || { echo "   missing or empty: $f"; continue; }
         have=$((have+1))
-        n=$((n + $(grep -ac 'WARNING: ThreadSanitizer' "$f")))
+        n=$((n + $(grep -ac 'WARNING: ThreadSanitizer:' "$f")))
+        ts=$((ts + $(grep -ac 'SUMMARY: ThreadSanitizer:' "$f")))
+        tf=$((tf + $(grep -acE '(FATAL|ERROR): ThreadSanitizer:' "$f")))
+        grep -aHE '(SUMMARY|FATAL|ERROR): ThreadSanitizer:' "$f" | sed 's/^/   /' | head -5
         z=$((z + $(grep -acE '^Error: Z_(ChangeTag|CT)' "$f")))
     done
-    check "no ThreadSanitizer report and no Z_ChangeTag error in 8 runs ($have logs read, $n and $z found)" \
-        [ "$have" -eq 8 -a "$n" -eq 0 -a "$z" -eq 0 ]
+    check "no ThreadSanitizer report and no Z_ChangeTag error in 8 runs ($have logs read; $n WARNING, $ts SUMMARY, $tf FATAL or ERROR; $z Z_ChangeTag)" \
+        [ "$have" -eq 8 -a "$n" -eq 0 -a "$ts" -eq 0 -a "$tf" -eq 0 -a "$z" -eq 0 ]
 else
     fail "ThreadSanitizer build failed (see $OUT/tsan_build.log)"
 fi

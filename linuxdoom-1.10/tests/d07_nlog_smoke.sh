@@ -18,7 +18,11 @@
 #   5. stdout: no logger line; the launcher's ready word once; stderr:
 #      WARN and ERROR only
 #   6. the log directory cannot be made: the client still runs
-#   7. two sessions under -fsanitize=thread
+#   7. Quit Game, really chosen in the menu (keys sent to the window by
+#      tests/d07_xkey.c): one exit summary in the file, the logger closed;
+#      and with the logger's writer held up (tests/d07_stall.c, a test
+#      shim): the close gives up after two seconds and says so
+#   8. three sessions under -fsanitize=thread, one ended from the menu
 #
 # Every client run gets stdin from /dev/null (see d02_net_thread_smoke.sh).
 # It needs an 8-bit PseudoColor X display. Start one first:
@@ -29,7 +33,7 @@
 # Environment:
 #   D07_DISPLAY   X display to use        (default :3)
 #   D07_PORT      loopback port to use    (default 55977)
-#   D07_TSAN      0 skips step 7          (default 1)
+#   D07_TSAN      0 skips step 8          (default 1)
 
 set -u
 
@@ -197,9 +201,49 @@ run() {
     if ! grep -q STUB_READY "$OUT/$name.stub"; then
         echo "   stub did not start (see $OUT/$name.stub)"; rc=99; return
     fi
+    # NOROOT=1: no -logroot at all, so only DNET_LOG_ROOT can name it
+    local lr=(-logroot "${ROOT:-$LOGS/$name}")
+    [ "${NOROOT:-0}" = 1 ] && lr=()
     DISPLAY="$DISP" timeout -k 5 90 "${CLIENT:-$BIN}" -connect 127.0.0.1 -port "$PORT" \
-        -logroot "${ROOT:-$LOGS/$name}" "$@" </dev/null >"$OUT/$name.out" 2>"$OUT/$name.err"
+        "${lr[@]}" "$@" </dev/null >"$OUT/$name.out" 2>"$OUT/$name.err"
     rc=$?
+    wait "$STUBPID" 2>/dev/null; STUBPID=""
+    S2=$(grep -a '^d02 summary:' "$OUT/$name.out")
+    S7=$(grep -a '^d07 summary:' "$OUT/$name.out")
+    LOG=$(ls "$LOGS/$name"/*/logs/client-*.log 2>/dev/null | head -1)
+}
+now_ms() { date +%s%3N; }
+# quit NAME STALL: the stand-in's combat script, ended by Quit Game in the
+# menu: escape opens the menu, up goes from New Game round to Quit Game,
+# enter asks "are you sure", y answers. STALL=1 loads the shim and holds
+# the logger's writer up from one second after the ready line. The config
+# file is one that does not exist, so nothing of the user's is read.
+# Sets rc, LOG, S2, S7 and QMS (ms from the last key to the exit).
+quit() {
+    local name=$1 stall=$2 pid t0
+    LOG=""; S2=""; S7=""; QMS=-1
+    rm -f "$OUT/stall.flag"
+    "$STUB" --port "$PORT" --wad "$WAD" --scenario d04-combat --players 3 --max-ms 70000 >"$OUT/$name.stub" 2>&1 &
+    STUBPID=$!
+    for _ in $(seq 1 50); do grep -q STUB_READY "$OUT/$name.stub" && break; sleep 0.1; done
+    if [ "$stall" = 1 ]; then
+        LD_PRELOAD="$TBIN/d07_stall.so" D07_STALL_FLAG="$OUT/stall.flag" DISPLAY="$DISP" \
+            timeout -k 5 70 "${CLIENT:-$BIN}" -connect 127.0.0.1 -port "$PORT" -fakesnap_tics 2000 \
+            -config "$OUT/no-such-doomrc" -logroot "$LOGS/$name" </dev/null >"$OUT/$name.out" 2>"$OUT/$name.err" &
+    else
+        DISPLAY="$DISP" \
+            timeout -k 5 70 "${CLIENT:-$BIN}" -connect 127.0.0.1 -port "$PORT" -fakesnap_tics 2000 \
+            -config "$OUT/no-such-doomrc" -logroot "$LOGS/$name" </dev/null >"$OUT/$name.out" 2>"$OUT/$name.err" &
+    fi
+    pid=$!
+    for _ in $(seq 1 400); do grep -qa '^client_''ready ' "$OUT/$name.out" && break; sleep 0.1; done
+    sleep 1
+    if [ "$stall" = 1 ]; then touch "$OUT/stall.flag"; sleep 2; fi
+    "$XKEY" "$DISP" escape up enter y >"$OUT/$name.keys" 2>&1
+    t0=$(now_ms)
+    wait "$pid"; rc=$?
+    QMS=$(( $(now_ms) - t0 ))
+    rm -f "$OUT/stall.flag"
     wait "$STUBPID" 2>/dev/null; STUBPID=""
     S2=$(grep -a '^d02 summary:' "$OUT/$name.out")
     S7=$(grep -a '^d07 summary:' "$OUT/$name.out")
@@ -268,8 +312,8 @@ pc "every line is one JSON object" jsonl
 pc "the logger made a run id of its own" runid-local
 check "it said so on stderr, once" [ "$(grep -ac '"event":"logger_run_id"' "$OUT/auto.err")" -eq 1 ]
 # The root can also come from the environment.
-ROOT="" DNET_LOG_ROOT="$LOGS/envroot" run envroot normal "" -fakesnap_tics 80
-check "DNET_LOG_ROOT is used when -logroot is empty: $(ls "$LOGS/envroot"/*/logs 2>/dev/null | head -1)" \
+NOROOT=1 DNET_LOG_ROOT="$LOGS/envroot" run envroot normal "" -fakesnap_tics 80
+check "DNET_LOG_ROOT is used when there is no -logroot: $(ls "$LOGS/envroot"/*/logs 2>/dev/null | head -1)" \
     [ "$rc" -eq 0 -a -n "$(ls "$LOGS/envroot"/*/logs/client-*.log 2>/dev/null)" ]
 
 echo "== 4. how a session ends"
@@ -321,8 +365,53 @@ check "the session still runs to its tic limit: exit code $rc, reason=$(field re
 check "the start line says so: $(grep -a 'logger result' "$OUT/nodir.out")" \
     [ "$(grep -ac 'logger result [^0]' "$OUT/nodir.out")" -eq 1 ]
 check "still nothing of the logger on stdout" [ "$(grep -ac '"schema"' "$OUT/nodir.out")" -eq 0 ]
+# The launcher reads the client's output for its ready word, and a log
+# directory may be called anything: the start line says where the root
+# came from and never prints the path (B's review of PR #36).
+check "the start line names the source of the log root: $(grep -ao 'root from .*' "$OUT/full.out"); $(grep -ao 'root from .*' "$OUT/envroot.out")" \
+    [ "$(grep -ac 'logger result 0, root from -logroot$' "$OUT/full.out")" -eq 1 -a "$(grep -ac 'logger result 0, root from DNET_LOG_ROOT$' "$OUT/envroot.out")" -eq 1 ]
+check "no client output, stdout or stderr, holds the log directory's path" \
+    [ "$(cat "$OUT"/*.out "$OUT"/*.err | grep -acF "$LOGS")" -eq 0 ]
 
-echo "== 7. the same with -fsanitize=thread"
+echo "== 7. Quit Game in the menu"
+XKEY="$TBIN/d07_xkey"
+if gcc -std=gnu11 -Wall -Wextra -Werror -o "$XKEY" tests/d07_xkey.c -lX11 >"$OUT/tools_build.log" 2>&1 \
+   && gcc -std=gnu11 -Wall -Wextra -Werror -shared -fPIC -o "$TBIN/d07_stall.so" tests/d07_stall.c -ldl >>"$OUT/tools_build.log" 2>&1; then
+    pass "the key tool and the stall shim build without warnings"
+    quit quit 0
+    check "menu quit: the keys were sent ($(cat "$OUT/quit.keys")), exit code $rc, reason=$(field reason "$S2")" \
+        [ "$rc" -eq 0 -a "$(field reason "$S2")" = quit ] && check "menu quit: the keys went to a window" grep -q 'keys sent' "$OUT/quit.keys"
+    check "menu quit: the network thread was joined, and the stand-in got LEAVE" \
+        [ "$(field thread_joined "$S2")" = 1 -a "$(grep -ac 'leave=1 ' "$OUT/quit.stub")" -eq 1 ]
+    n=$(grep -ac '"event":"client_exit_summary"' "${LOG:-/dev/null}")
+    check "menu quit: exactly one exit summary in the file ($n), reason quit, as the last line" \
+        [ "$n" -eq 1 -a "$(tail -n 1 "${LOG:-/dev/null}" | grep -ac '"event":"client_exit_summary".*"reason":"quit"')" -eq 1 ]
+    pc "menu quit: valid JSON lines" jsonl
+    check "menu quit: all $(field enqueued "$S7") records written, logger closed in $(field close_ms "$S7") ms (limit 2000), no timeout line" \
+        flushed && check "menu quit: close within the limit" [ "$(field close_ms "$S7")" -le 2000 -a "$(grep -ac '^d07 logger:' "$OUT/quit.out")" -eq 0 ]
+    check "menu quit: the summaries were printed once" \
+        [ "$(grep -ac '^d02 summary:' "$OUT/quit.out")" -eq 1 -a "$(grep -ac '^d07 summary:' "$OUT/quit.out")" -eq 1 ]
+
+    # The writer hangs in fflush from here on, so the queue cannot drain.
+    quit quit_stall 1
+    check "writer held up: still exit code $rc by Quit Game (reason=$(field reason "$S2"))" \
+        [ "$rc" -eq 0 -a "$(field reason "$S2")" = quit ]
+    check "writer held up: the close gave up: close=$(field close "$S7") (5 is N_LOG_TIMEOUT) after $(field close_ms "$S7") ms" \
+        [ "$(field close "$S7")" = 5 -a "$(field close_ms "$S7")" -ge 1900 -a "$(field close_ms "$S7")" -le 2600 ]
+    check "writer held up: said so on stdout: $(grep -a '^d07 logger:' "$OUT/quit_stall.out")" \
+        [ "$(grep -ac '^d07 logger: close timed out after 2000 ms, [1-9][0-9]* records not written' "$OUT/quit_stall.out")" -eq 1 ]
+    check "writer held up: $(field close_pending "$S7") records were still queued, and the file has no exit summary" \
+        [ "$(field close_pending "$S7")" -ge 1 -a "$(grep -ac '"event":"client_exit_summary"' "${LOG:-/dev/null}")" -eq 0 ]
+    # close_ms above is the client's own clock around the close. This is
+    # only the upper bound seen from outside: the process did not hang.
+    # (It counts from the key tool's return, a little after the key.)
+    check "writer held up: the process was gone $QMS ms after the key tool returned (not more than 4000)" \
+        [ "$QMS" -ge 0 -a "$QMS" -le 4000 ]
+else
+    fail "key tool or stall shim did not build (see $OUT/tools_build.log)"
+fi
+
+echo "== 8. the same with -fsanitize=thread"
 if [ "$TSAN" = 0 ]; then
     echo "   skipped (D07_TSAN=0)"
 elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1 && [ -x linux/tsan/linuxxdoom ]; then
@@ -339,9 +428,28 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     check "tsan no-pong: exit code $rc" [ "$rc" -eq 3 ]
     pc "tsan no-pong" end pong_timeout,WARN,5,110
     check "tsan no-pong: all records written" flushed
+    if [ -x "${XKEY:-}" ]; then
+        quit tsan_quit 0
+        check "tsan menu quit: exit code $rc, reason=$(field reason "$S2"), one exit summary" \
+            [ "$rc" -eq 0 -a "$(field reason "$S2")" = quit -a "$(grep -ac '"event":"client_exit_summary"' "${LOG:-/dev/null}")" -eq 1 ]
+        check "tsan menu quit: all records written" flushed
+    else
+        fail "tsan menu quit: no key tool"
+    fi
     unset CLIENT
-    n=$(cat "$OUT"/tsan_*.err "$OUT"/tsan_*.out | grep -ac 'WARNING: ThreadSanitizer')
-    check "no ThreadSanitizer report in 2 runs ($n found)" [ "$n" -eq 0 ]
+    # A sanitizer report is not only "WARNING:": a crash it catches ends
+    # with "SUMMARY: ThreadSanitizer: stack-overflow ..." after an "ERROR:"
+    # line, and "FATAL:" is its own failure.
+    tw=0 ts=0 tf=0
+    for f in "$OUT"/tsan_*.err "$OUT"/tsan_*.out; do
+        [ -e "$f" ] || continue
+        tw=$((tw + $(grep -ac 'WARNING: ThreadSanitizer:' "$f")))
+        ts=$((ts + $(grep -ac 'SUMMARY: ThreadSanitizer:' "$f")))
+        tf=$((tf + $(grep -acE '(FATAL|ERROR): ThreadSanitizer:' "$f")))
+    done
+    grep -aHE '(SUMMARY|FATAL|ERROR): ThreadSanitizer:' "$OUT"/tsan_*.err "$OUT"/tsan_*.out 2>/dev/null | sed 's/^/   /' | head -20
+    check "no ThreadSanitizer report in 3 runs ($tw WARNING, $ts SUMMARY, $tf FATAL or ERROR found)" \
+        [ "$tw" -eq 0 -a "$ts" -eq 0 -a "$tf" -eq 0 ]
 else
     fail "ThreadSanitizer build failed (see $OUT/tsan_build.log)"
 fi
