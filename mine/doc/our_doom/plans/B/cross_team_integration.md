@@ -148,4 +148,6 @@ C 依序處理每次 `room_on_*` 或 `room_tick` 的輸出，先消費再重設 
 - [A 的回覆](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7793809958)涵蓋第 3–6 項。 [D 的回覆](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7794081870)記錄圖形端的 2 秒逾時落差和終端退出原因。本階段採終端與退出碼，畫面提示見[後續工作](../../future_work.md)。
 - C 的正式批准適用於當時文件與回覆條件，A、D 的留言按各自內容記錄。後續實作與整合仍需各批證據。B 的核准權限於 B03 傳輸批次，以 C 確認 Room 端的 API 行為為前提。
 - B、C 接線前定義 STOP 的 12-byte Body 解析與測資、運行中 FATAL 原因碼與 Master 行為。重複 FATAL／EOF／子程序退出只能啟動一次 B06 收尾。A、D 待核對退出碼及紀錄。各角色另提供可測 commit、對端與共同測試時段。
-- B04b／B04c 開工前核對 headless 引擎初始化與返回、WAD／地圖參數傳遞、正式建置來源與旗標，以及 Room 的 epoll 等待下一個 tick 的方式。[接線追問](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7800799653)
+- C 已回覆 B04b 的實作提案：拆出可返回的 `D_DoomInit()`，由 Room 組合舊引擎所需參數並接管事件迴圈。開局載圖順序、來源清單與旗標由 B／C 在 B04b 核對，正式 `doom-server` 由 B 從 Room 子程序接入口。[C 的接線提案](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7805183468)
+- B 側確認的 WAD 方向是讓 Room 載入 `--wad` 指定的確切檔案，握手 SHA-256 對應同一檔。只設定 `DOOMWADDIR` 會讓舊引擎依名稱優先順序選檔。請 C 核對接法，驗收加入同目錄多份 WAD 情境。[B 回覆](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7807256047)
+- 排程先驗證 C 提案的 `CLOCK_MONOTONIC` 絕對期限、`epoll_wait()` 與有界補跑。聯測記錄 tick 遲到、補跑次數和其他 Worker 進度。INPUT 的 `accept_tick` 用於對照受理時間，實際套用由快照的 `last_processed_seq`／`self_last_processed_seq` 及位置驗證。正式驗收留在 B04b／B04c，C 依 #31 合併後的流程補任務計畫。

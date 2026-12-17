@@ -9,7 +9,7 @@
 | T01 | 協定黃金測資與 CRC | 固定bytes可跨模組一致解碼，CRC標準測值正確；A／D使用B交付的同一codec | B，A／D交叉驗證 |
 | T02 | TCP 分片／合包／短寫 | 逐 byte、任意切分、多包合讀、EAGAIN／EINTR、部分 send 均不遺失或重複 frame | A、B |
 | T03 | 格式與外層容量 | 65,536-byte合成frame通過外層後由Body decoder拒絕，65,537在Header階段拒絕；另驗證截斷、錯誤CRC／version／opcode／session與越界pose_frame | A、B |
-| T04 | 多程序與 IPC | 6個服務PID，至少兩個Worker真正處理玩家。延遲WELCOME並先斷線或逾時後，名額回收且新generation可用。加入、PING、輸入、快照經真Room，IPC高負載時記錄tick遲到及恢復情形 | B、C |
+| T04 | 多程序與 IPC | 6個服務PID，至少兩個Worker真正處理玩家。延遲WELCOME並先斷線或逾時後，名額回收且新generation可用。加入、PING、輸入、快照經真Room，IPC高負載時記錄tick遲到、補跑次數、恢復及其他Worker進度；以accept_tick對照INPUT受理時間，用快照的last_processed_seq／self_last_processed_seq及位置核對實際套用 | B、C |
 | T05 | 房間狀態機 | expected可設2／10／100；READY 即時 ACK；未滿不開戰，倒數離線取消 | C |
 | T06 | 100模擬玩家同步加入 | 100條獨立 TCP，同步 HELLO，100個不同 session／player；記錄實際發送窗口 | A |
 | T07 | 第 101 人與倒數／進行中加入 | 正常可寫時，Client 在 EOF 前解出完整 ERROR。LOBBY 滿員回 ROOM_FULL，COUNTDOWN／RUNNING 回 MATCH_IN_PROGRESS。拒絕只影響新連線，既有玩家照常 | A、C，B 驗 Worker 關線 |
@@ -21,7 +21,7 @@
 | T13 | Worker異常結束 | SIGKILL一個有ACTIVE玩家的Worker；Master回收、Room只清其session，其餘Worker玩家至少30秒持續收到ACK／遞增snapshot；無幽靈玩家／舊generation誤路由 | B、C |
 | T14 | SIGINT／SIGTERM安全關閉 | 從Master接受首次關閉請求起算，單次／重複signal、child忽略STOP、logger阻塞皆在總5秒內走完清理及必要升級。無zombie或殘留FD，同Port可再啟動，exit status符合原因 | B |
 | T15 | 原引擎不同target | Server使用修改後的原模擬且無DISPLAY可運作、不連X11；原linuxxdoom可開畫面並以-connect連線，沒有另一套遊戲引擎 | C、D |
-| T16 | 同版資源與幾何 | 使用同一已驗證commit；WAD不一致被拒絕；Server與圖形Client的固定map摘要完全一致，無穿門／錯誤遮擋 | C、D |
+| T16 | 同版資源與幾何 | 使用同一已驗證commit；WAD不一致被拒絕；同目錄放有多份WAD時，驗證Room載入--wad指定檔案且握手SHA-256對應同一檔案；Server與圖形Client的固定map摘要完全一致，無穿門／錯誤遮擋 | C、D |
 | T17 | 舊單機回歸 | 舊建置方式通過，原單機可啟動；已知舊問題明確註記 | C、D |
 | T18 | 個人程式碼理解 | 四人各自在實際原碼中追主流程、解釋結構與資源／異常處理、重現測試並接受另一人問答；記錄未解缺口 | 全員 |
 | T19 | Logging | 共用API、合法JSONL、欄位關聯、fork後初始化、每程序獨立檔案、100pthread安全、抽樣／溢位／輪替／寫入失敗與截止關閉；依Logging文件驗收 | B主責，共同驗證各模組接入 |
