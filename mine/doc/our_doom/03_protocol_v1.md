@@ -126,6 +126,8 @@ C將引擎狀態轉成表內序號，B檢查組合，D用本地對照表呈現�
 
 COMBAT_EVENT 固定 24 bytes：`event_id:u32, server_tick:u32, attacker:u16, victim:u16, victim_life_id:u32, damage:u16, health_after:u16, kind:u16, reserved:u16`。kind 為 1 命中、2 擊殺、3 重生；重生時 attacker 為 65,535，damage 為 0。命中回覆攻擊者與受害者，擊殺／重生可通知全房。沒命中不產生命中事件。世界最終狀態仍以 SNAPSHOT 為準。
 
+固定 E1M1 採方案 2。HIT 與 KILL 的 attacker 為有效玩家 ID（0–99），自傷時可等於 victim。C08 對無攻擊者的環境傷害記錄計數，並於編碼前略過該筆 HIT 或 KILL。血量與死亡狀態照常經 SNAPSHOT 同步，重生照常送 RESPAWN。[#30 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7798047407)
+
 PING／PONG Body 是 `client_monotonic_ns:u64`，PONG 原樣回傳。只以同一 Client 時鐘算 RTT，不拿 Client 與 Server 的 monotonic timestamp 相減。每 2 秒送 PING；6 秒沒有有效 PONG 則 Client 判定失聯。Server 以最後有效 frame 為準，6 秒無有效 frame 就移除。
 
 LEAVE／LEAVE_ACK 無 Body。SERVER_SHUTDOWN 為 `reason:u16, grace_ms:u16`。ERROR 為 `code:u16, text_len:u16, text:最多128 bytes UTF-8`；text 只供閱讀，程式依 code 決定行為。

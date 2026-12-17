@@ -39,11 +39,15 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | A03 | `libdnet.a`先交付codec／CRC／time／hash／sendq，再加入`n_log` | 最小庫用A02；logger可依穩定API獨立開發 | 三種consumer用同版archive，完整版本通過T19，庫無遊戲邏輯 |
 | A07 | 整合原Makefile與config；早期測試骨架、假Server fixture、正式client／server／loadgen targets分批交付 | 測試骨架用A01，假Server用A03最小庫，正式整合另需完整庫及各模組來源清單 | 假Server可獨立提供A／D互通。正式建置各target物件分離且可乾淨重建 |
 | B01 | Master、fork、監聽與設定、FD 擁有權 | 無 | Master＋4 Worker＋Room PID 可見，無不必要 FD 繼承 |
-| B02 | Worker accept／epoll、framing、連線狀態與假Room接線 | 連線表／event loop用B01、A02、A03 sendq、B03 IPC傳輸。假Room驗收另需B03指定連線回覆 | 至少兩個Worker以正式TCP codec與IPC往返。假Room可替換成真Room |
+| B02 | Worker accept／epoll、framing、連線狀態與假Room接線 | 連線表／event loop用B01、A02、A03 sendq、B03 IPC傳輸。假Room驗收另需B03指定連線回覆；Worker 完整送出 `LEAVE_ACK` 後才關閉該連線 | 至少兩個Worker以正式TCP codec與IPC往返。假Room可替換成真Room |
 | B03 | IPC標頭／傳輸、指定連線回覆、跨Worker廣播三批，含generation、斷線、session／self與CRC | 標頭用A01，傳輸用B01 socketpair規則，指定回覆用B02連線表，廣播用通過假Room往返的Worker | C先拿到可編譯的標頭與固定records。指定回覆驗舊generation／加入取消，最終驗廣播模板 |
-| B05 | 心跳、握手／frame timeout、per-connection流量限制、TCP／IPC背壓 | 早期timeout／queue slice：B02、B03、A03 time／sendq；最終真Room驗收：B04 | 3秒HELLO／frame、6秒活動、slowloris、持續超額與慢接收端只隔離正確範圍；同Worker其他Client與Room tick持續前進 |
+| B05 | 心跳、握手／frame timeout、per-connection流量限制、TCP／IPC背壓 | 早期timeout／queue slice：B02、B03、A03 time／sendq；最終真Room驗收：B04 | 3秒HELLO／frame、6秒活動、slowloris、持續超額與慢接收端只隔離正確範圍；同Worker其他Client與Room tick持續前進。A 量 100 bot 正常 35 Hz 負載。卡頓尖峰另由 D 的替身案例及 B 的正式 Worker 案例驗證。[#30 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7800696191) |
 | B06 | SIGINT／SIGTERM、安全關閉、waitpid與IPC FD清理；主迴圈停止logger並排空 | 早期Master／stub child：B01至B03、A03 logger；最終：B04的STOP處理 | Server總5秒包含Client grace、logger最長2秒及TERM／KILL升級；重複signal仍無zombie、殘留FD且Port可重用 |
 | B07 | Worker故障隔離、Room故障整場關閉與STATS上報 | B04、B05、B06 | 單Worker結束後僅其玩家離線且其他玩家至少30秒持續前進；Room退出觸發全場5秒關閉；STATS差量不下溢 |
+
+### B 接續工作與跨組確認
+
+[B 接續工作與跨組確認](plans/B/cross_team_integration.md)記錄 B03 分批交付、B04 固定測資與真 socket 的交接、B05 至 B07 驗收，以及 1＋99 現場展示門檻。
 
 ## C 的任務
 
@@ -57,7 +61,7 @@ A 至 D 是角色占位，不是假設的實際姓名。開始開發時在根 RE
 | C05 | 35 Hz 輸入套用、牆面與玩家碰撞、無輸入逾時歸零 | C02、C04 | turn 不重複套用；非法位置／速度不被採納 |
 | C06 | 手槍 hitscan、冷卻、血量、擊殺、死亡與重生 | C05 | 兩名真實玩家資料互相射擊，牆面遮擋、死者不能開火 |
 | C07 | 100 名玩家初始出生、安全重生與有界屍體 | C02、C04、C06 | 百人位置合法、不強制堆疊，無空位時等待 |
-| C08 | 原g_game.c快照／事件匯出、d_room.c接線、life_id／sequence與Room Logging | C03、C06、A01，logger接入用A03 | 40-byte紀錄一致；Room階段／擊殺重生／每秒遊戲摘要可追蹤，不逐tic dump世界或把引擎指標交給writer |
+| C08 | 原g_game.c快照／事件匯出、d_room.c接線、life_id／sequence與Room Logging | C03、C06、A01，logger接入用A03 | 40-byte紀錄一致；Room階段／擊殺重生／每秒遊戲摘要可追蹤，不逐tic dump世界或把引擎指標交給writer。另驗無攻擊者環境傷害只計數，並在編碼前略過其 HIT／KILL；玩家互擊、自傷、死亡快照及重生照常。[#30 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7798047407) |
 | C09 | 壓測 profiling 與模擬修正 | C07、C08、A05 | 持續35 Hz、無失控 catch-up、每 tic 耗時與瓶頸記錄 |
 
 ## D 的任務
@@ -117,6 +121,6 @@ C08 → D04；A05／B05／D05 → D06(A)
 | 12月17日 D14 | 全員最終演練、交付檢查與備份 | 全員 | 全員 | 全員 | I04，固定展示版本與步驟，避免大改 |
 | 12月18日 報告 | 各自說明負責模組與程式碼，參與10分鐘整體展示和問答 | 全員 | 全員 | 全員 | 報告時段待確認；暫以當日為程式／文件deadline |
 
-日期以12月8日的新分工修訂，保留原D1至D14的日期對照，不代表先前任務已完成。現任務板仍全TODO，應先由各人填真實進度與可投入時數；這是倒推目標，不保證六天內可完成全部功能。報告長度已確認10分鐘，12月18日暫為程式與文件deadline工程假設。若進度不足，先處理核心風險並共同決定調整，不直接刪掉理解／演練或默默降低百人射擊目標。12月14日後只做必要修正並重跑測試與導讀。
+表中日期沿用 12 月 8 日新分工及原 D1 至 D14 的排程目標。請各組員依實際提交與驗收證據回填進度、可投入時數及共同測試版本。報告長度已確認為 10 分鐘，12 月 18 日是程式與文件截止日的工程假設。依 12 月 17 日盤點，正式 IPC、Worker、真 Room 接線與百人驗收仍有缺口。報告前由全員依可重現的測試結果確認展示範圍，列出未驗收項目與後續負責人，保留程式碼導讀與演練。依原排程，12 月 14 日後只做必要修正並重跑適用測試。
 
 若 D2 或 D8 未通過，優先修最小閉環。任何改成純網路服務、減少玩家、改用其他引擎等重大範圍變動，都需使用者／團隊明確決策；不得為趕時程默默降低完成定義。

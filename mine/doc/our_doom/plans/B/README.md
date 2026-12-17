@@ -5,6 +5,7 @@ B 負責 Server 基礎、共用網路庫、Logging 與 Makefile 整合。A／C�
 | 文件 | 用途 | Task ID |
 | --- | --- | --- |
 | [B 開發路線圖](development_plan.md) | 公開協定、共用庫與建置、多程序與 IPC、真 Room 整合與可靠性 | A01、A02、A03、A07、B01、B02、B03、B05、B06、B07 |
+| [B 接續工作與跨組確認](cross_team_integration.md) | 開工順序、待確認提案、組員分工與驗收 | A07、B01–B07 |
 | [A01 公開協定與黃金測資](tasks/A01.md) | 介面、固定測資、驗證與共用審查 | A01 |
 | [A07 圖形 Client 的 pthread 建置](tasks/A07.md) | Makefile 旗標、隔離建置與 D02a 驗證 | A07 |
 | [B01 Master 啟動與設定](tasks/B01.md) | Server 設定契約、解析與驗證 | B01 |

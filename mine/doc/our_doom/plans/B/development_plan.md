@@ -736,7 +736,7 @@ B04整合測試至少使用兩個Worker各一名Client，完成HELLO→WELCOME�
 | join回覆2秒 | HELLO成功enqueue至Room當下 | 收到同route WELCOME或ERROR後清除 | 關閉Client並記Room reply timeout；不得由Worker偽造WELCOME或業務ERROR |
 | 單一frame 3秒 | 該frame第一個byte被`recv`讀入的monotonic時間 | 取出完整frame後清除。依`NEED_MORE`與`buffered_bytes`判定半包。同一批完成舊frame又留下新半frame時，以該批接收時間起算新期限 | 後續零星bytes不延長，半frame到期則關閉Client |
 | 活動6秒 | HELLO成功後以最近一個admitted frame時間計算 | frame通過CRC、Body、direction、session／state及rate limiter才更新；錯誤或被限流frame不更新 | 送一次`CLIENT_GONE`並關閉；Client的6秒PONG判定仍由A／D實作 |
-| 一般request 2秒 | Client送出非零request ID | Client收到對應ACK／ERROR | A／D擁有request table與本機timeout；Worker保持request ID並量測Room回覆，不自行偽造業務結果 |
+| Client 請求期限（按 opcode 待定） | B 提出各訊息的起算點 | A／C／D 核對回覆配對及晚到 ACK | 現行 v1 一般請求為 2 秒。A／D 管理 Client 計時，Worker 保持 request ID 並量測 Room 回覆，不自行偽造業務結果 |
 
 公平預算耗盡且decoder仍存有待處理資料時，把該連線排到下一輪可執行工作，先處理同一recv批次的完框或半包判定，再等待新的`EPOLLIN`。PING每2秒由Client產生並經Room回PONG。IPC high-water暫停`EPOLLIN`時仍檢查絕對deadline，關閉時若有本地背壓則記錄為診斷原因。
 
@@ -753,7 +753,7 @@ B04整合測試至少使用兩個Worker各一名Client，完成HELLO→WELCOME�
 
 皆在通過外層驗證後、送往Room前檢查。除INPUT以固定容量的時間戳記錄維持滾動上限外，其餘採token bucket。同一frame只計一次拒絕；以既有request ID進行有界錯誤回覆。Worker仍受B02每輪read byte預算約束。附加門檻均屬待審工程預設，既有70筆上限沿用protocol v1。
 
-HELLO、READY與LEAVE仍由狀態機限制次數，不因總bucket有token就允許重複。每連線最多每秒送一則`RATE_LIMIT` ERROR，避免錯誤放大；其餘超額只計數。任意10秒窗口累積20次限流拒絕就關閉連線。正常35 Hz INPUT、2秒PING及短暫排程burst必須通過A／D測試後才能凍結這些數值。
+HELLO、READY與LEAVE仍由狀態機限制次數，不因總bucket有token就允許重複。每連線最多每秒送一則`RATE_LIMIT` ERROR，避免錯誤放大；其餘超額只計數。任意10秒窗口累積20次限流拒絕就關閉連線。門檻定稿前分別驗證正常35 Hz負載與卡頓尖峰，分工和對端見[跨組驗收](cross_team_integration.md#b05每條連線的流量與等待時間abcd)。
 
 ##### 背壓矩陣
 
@@ -829,7 +829,7 @@ B04由C主責且須由C完成原碼導讀；B只對IPC／Worker review結果負�
 ```text
 A01 -> A07早期測試骨架 -> A02通過protocol測試 -> A03最小庫 -> A07假Server -> A04／D02早期互通
 A01 -> B03早期IPC標頭／固定測資 -> C03／B04 adapter的固定DTO測試
-B01 socketpair規則 + B03早期IPC標頭 -> B03 IPC transport
+B01 socketpair規則 + B03早期IPC標頭 -> B03 IPC transport（首批正式 socket 驗收）
 B01 + B03 IPC transport + A02 + A03 sendq -> B02連線與事件迴圈
 B02連線與事件迴圈 -> B03指定連線回覆 -> B02假Room驗收 -> B03廣播扇出
 B02 + B03 + A03(time／sendq) -> B05早期timeout／背壓
@@ -849,7 +849,7 @@ A／D先走公開協定、最小共用庫與假Server。C同步取得B03早期IP
 2. Master與各子程序的獨立控制通道要採用何種READY／FATAL／STOP record與啟動逾時。B提出、C確認Room接入後同步架構文件。
 3. IPC除256則外的每方向byte cap。B先驗證65,556-byte seqpacket record與實際RSS，C確認Room可接受的背壓語意後定案。
 4. B04在IPC EOF／queue full時採單Client、單Worker或整場隔離的矩陣。C確認session／Room loop，B確認transport，可靠record不得靜默丟棄。
-5. B05的per-connection限流數值及2秒request timeout主責。B提出，A／D以正常Client流量review，C確認Room負載；未通過前只算工程預設。
+5. B05 依訊息用途定義期限。B 提出計時起點、回覆配對、晚到 ACK 與逾時動作，由 A／D 核對 Client 行為、C 核對 Room 負載。限流數字用正常尖峰驗證。
 6. B06的SERVER_SHUTDOWN reason、絕對排空期限映射成`grace_ms`的方式、重複signal與exit status。B提出，A／C／D review後同步公開enum／黃金測資。
 7. B07的1秒STATS sample、counter reset／下降及SIGCHLD與IPC EOF重複通知語意。B與C共同確認後凍結。
 8. 實名owner、reviewer、共同Linux環境與每日可投入時間仍須回填，否則日期只能視為目標而非承諾。
