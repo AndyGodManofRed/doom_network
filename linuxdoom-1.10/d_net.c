@@ -2250,8 +2250,12 @@ static void D_ClientStartTcp (const char* host, int port)
     // monsters. D04: every other player gets its object from the first
     // snapshot that names it, and these two are hidden like anyone else
     // when a snapshot does not.
+    // The Room plays under the fixed rules (C02): open doors, no
+    // pickups, no other things. Load the same world here, or this
+    // client would draw doors and items the server does not have.
     autostart = true;
     nomonsters = true;
+    fixedrules = true;
     playeringame[0] = playeringame[1] = true;
 
     printf ("D_ClientCheckParms: snapshot client, TCP source %s port %d,"

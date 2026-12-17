@@ -8,14 +8,21 @@
 # client, overlapping each other; a real room (C07 spawns) cannot put
 # them there. A pass here is NOT evidence against the real server.
 #
+# The client loads the level under the fixed rules (C02), like the Room:
+# the map has no thing of its own left, so the sprites of a frame are the
+# other players and nothing else. 99 of them fit the old limit of 128;
+# 512 is room to spare, and step 5 shows that a limit which is too small
+# is counted, not silent.
+#
 # The frame rate cannot exceed 35: the client draws one frame per pass of
 # its loop and sleeps until the next tic first. The times are those of
 # this machine and this X server (Xephyr), not a general result.
 #
 # Checks:
 #   1. default "make" builds; no new warning in r_things.c or d_net.c
-#   2. a hundred players in one view: more than 128 sprites in a frame
-#      (the old limit), none dropped; frame rate and draw time recorded
+#   2. a hundred players in one view: the level is the fixed-rules one,
+#      a frame holds the 99 other players and no map thing, none
+#      dropped; frame rate and draw time recorded
 #   3. a hundred players spread over the map, same measurements
 #   4. kill, death, new life_id, again and again: one object per player,
 #      no corpse left in the map lists
@@ -144,17 +151,22 @@ fi
 
 echo "== 2. a hundred players in one view"
 # The same view with nobody else: how many sprites the map alone gives.
-run view_alone d05-front "--players 1 $VIEW" -fakesnap_tics 120
+# -mapsummary makes P_SetupLevel print what it loaded (C02).
+run view_alone d05-front "--players 1 $VIEW" -fakesnap_tics 120 -mapsummary
 base=$(field sprite_window_peak "$S5")
+MS=$(grep -a '^MAPSUMMARY v1 ' "$OUT/view_alone.log")
+check "the client loaded the level under the fixed rules without being asked on the command line: fixedrules=$(field fixedrules "$MS"), things=$(field things "$MS")" \
+    [ "$(field fixedrules "$MS")" = 1 -a "$(field things "$MS")" = 0 ]
 check "the view alone: exit code 0, ${base:-?} sprites of the map in a frame, at ($(field view_x "$S5"), $(field view_y "$S5"), $(field view_z "$S5")) looking $(field view_deg "$S5") degrees" \
-    [ "$rc" -eq 0 -a "${base:-0}" -ge 1 -a "$(field view_x "$S5")" = -288 -a "$(field view_y "$S5")" = -3232 -a "$(field view_z "$S5")" = 104 -a "$(field view_deg "$S5")" = 0 ]
+    [ "$rc" -eq 0 -a "${base:-x}" = 0 -a "$(field view_x "$S5")" = -288 -a "$(field view_y "$S5")" = -3232 -a "$(field view_z "$S5")" = 104 -a "$(field view_deg "$S5")" = 0 ]
 run front d05-front "--players 100 $VIEW" -fakesnap_tics 400
 peak=$(field sprite_window_peak "$S5")
 check "100 players: clean run, 100 in the game, 100 linked" sound
 check "100 players: all in the game and in the map lists" \
     [ "$(field present "$S4")" = 100 -a "$(field linked_peak "$S5")" = 100 -a "$(field linked_player_mobjs "$S5")" = 100 ]
 check "sprite limit is $(field sprite_limit "$S5")" [ "$(field sprite_limit "$S5")" = 512 ]
-check "a frame held $peak sprites: more than the old limit of $OLD_LIMIT" [ "${peak:-0}" -gt "$OLD_LIMIT" ]
+check "a frame held $peak sprites: every other player, and that fits the old limit of $OLD_LIMIT as well" \
+    [ "${peak:-0}" -eq 99 -a "${peak:-0}" -le "$OLD_LIMIT" ]
 check "that is the $base of the map plus all 99 other players" [ "${peak:-0}" -eq $(( ${base:-0} + 99 )) ]
 check "no sprite was dropped (sprite_dropped=$(field sprite_dropped "$S5"))" [ "$(field sprite_dropped "$S5")" = 0 ]
 check "the counter in r_things.c saw the same peak ($(field sprite_frame_peak "$S5"))" [ "$(field sprite_frame_peak "$S5")" -ge "${peak:-0}" ]
@@ -219,9 +231,7 @@ if [ "$TSAN" = 0 ]; then
 elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1 && [ -x linux/tsan/linuxxdoom ]; then
     pass "ThreadSanitizer build"
     CLIENT="$DOOMDIR/linux/tsan/linuxxdoom"
-    # Player 0 and no hit on the client itself, for the reason given in
-    # d04_smoke.sh step 10 (z_zone.c, not D's file). Times of this build
-    # are not judged.
+    # Times of this build are not judged.
     run tsan_front d05-front "--players 100 $VIEW" -fakesnap_tics 300
     check "tsan 100 players in one view: clean run, $(field sprite_window_peak "$S5") sprites in a frame, none dropped" \
         sound && check "tsan: same sprite count as the normal build" [ "$(field sprite_window_peak "$S5")" = "${peak:-0}" -a "$(field sprite_dropped "$S5")" = 0 ]
