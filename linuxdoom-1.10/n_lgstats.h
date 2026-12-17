@@ -32,6 +32,7 @@ typedef struct {
     /* live counters: owner thread writes, main thread reads */
     _Atomic uint64_t sent, ok, timeouts, errors, unanswered;
     _Atomic uint64_t bytes_tx, bytes_rx;
+    _Atomic uint64_t frames_tx, frames_rx;   /* DNET frames, any opcode */
     _Atomic uint64_t late_ticks;     /* send ticks the generator missed */
     /* raw samples: preallocated, owner thread only until joined */
     lgs_sample_t *samples;

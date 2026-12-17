@@ -89,6 +89,14 @@ check '[ "$rows" -eq "$(colsum "$D/per_second.csv" 3)" ]' "samples.csv rows = pe
 check 'between "$(kv snapshot_hz "$D")" 9.5 10.5' "snapshots $(kv snapshot_hz "$D") /s per player"
 check '[ "$(kv snapshot_tick_back "$D")" = 0 ]' "server_tick never went back"
 check '[ "$(kv ping_n "$D")" -gt 0 ]' "PING RTT measured ($(kv ping_n "$D") samples)"
+TR="$D/traffic.csv"
+check '[ "$(( $(wc -l < "$TR") - 1 ))" = "$(lev loadgen_traffic)" ] && [ "$(lev loadgen_traffic)" -ge 9 ]' \
+    "traffic.csv: one row per second, same as the log ($(lev loadgen_traffic))"
+avg=$(awk -F, '$2 == "measure" { s += $3; n++ } END { printf "%d", n ? s / n : 0 }' "$TR")
+check '[ "$avg" -ge 3450 ] && [ "$avg" -le 3650 ]' "all bots sent $avg frames/s while measuring (100 x 35.5)"
+pf=$(kv peak_bot_frames_tx_per_s "$D")
+check '[ "$pf" -ge 35 ] && [ "$pf" -le 40 ] && [ "$(kv peak_bot_bytes_tx_per_s "$D")" -gt 0 ]' \
+    "busiest bot: $pf frames/s, $(kv peak_bot_bytes_tx_per_s "$D") bytes/s"
 check '[ "$(kv hits "$D")" -gt 0 ] && [ "$(kv kills "$D")" -gt 0 ]' "bots hit and kill each other"
 check '[ "$(kv respawns "$D")" -gt 0 ]' "bots respawn"
 # fatal shots come as KILL only, so loadgen must count them as hits too
@@ -209,6 +217,55 @@ sleep 1
 check 'others_block $L 0x4002' "logger and bot threads block SIGINT and SIGTERM"
 wait $L; rc=$?
 check '[ $rc -eq 0 ]' "exit 0"
+
+echo "== 12. lobby wait 8 s, room drops a link silent for 6 s: PING every 2 s keeps bots in"
+start_room 10 --countdown-ms 8000 --idle-kick-ms 6000
+exec 3<>"/dev/tcp/127.0.0.1/$PORT"         # control: a link that sends nothing
+t0=$(date +%s%N)
+timeout 10 cat <&3 > /dev/null
+ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+exec 3<&-
+check 'between $ms 5500 8000' "control: the room closes a silent link after $ms ms"
+k0=$(grep -c FAKE_ROOM_IDLE_KICK "$RUNS/room.log")
+lg 12-lobby --clients 10 --duration 2
+check '[ $rc -eq 0 ] && [ "$(kv started "$D")" = 10 ] && [ "$(kv lost_connections "$D")" = 0 ]' \
+    "exit 0, 10 started after the 8 s countdown (got $rc)"
+check '[ "$(grep -c FAKE_ROOM_IDLE_KICK "$RUNS/room.log")" = "$k0" ]' "room dropped no bot"
+check '[ "$(kv lobby_pings "$D")" -ge 30 ] && [ "$(kv lobby_pongs "$D")" -ge 30 ]' \
+    "lobby PING sent $(kv lobby_pings "$D"), answered $(kv lobby_pongs "$D") (>= 3 per bot)"
+check '[ "$(kv ping_n "$D")" -ge 10 ] && [ "$(kv ping_n "$D")" -le 20 ]' \
+    "PING RTT counts only steady-state PINGs ($(kv ping_n "$D"), about 1 per bot)"
+
+echo "== 13. half the players join 7 s later: the early half waits in the lobby"
+start_room 10 --idle-kick-ms 6000
+k0=$(grep -c FAKE_ROOM_IDLE_KICK "$RUNS/room.log")
+DNET_RUN_ID=a04-13-early "$LG" --port "$PORT" --clients 5 --warmup 0 --duration 2 \
+    --out "$RUNS/13-early" --log-dir "$LOGS" > "$RUNS/13-early.out" 2>&1 &
+L=$!
+sleep 7
+lg 13-late --clients 5 --duration 2
+wait $L; rc_early=$?
+check '[ $rc_early -eq 0 ] && [ "$(kv started "$RUNS/13-early")" = 5 ] && [ $rc -eq 0 ] && [ "$(kv started "$D")" = 5 ]' \
+    "both halves start (exit $rc_early and $rc)"
+check '[ "$(grep -c FAKE_ROOM_IDLE_KICK "$RUNS/room.log")" = "$k0" ] && [ "$(kv lobby_pongs "$RUNS/13-early")" -ge 15 ]' \
+    "room dropped no bot; early half answered $(kv lobby_pongs "$RUNS/13-early") lobby PINGs"
+
+# ready_fail NAME MODE REASON: the room answers READY with MODE and keeps the
+# link; bots must stop in the READY step with REASON, not wait for MATCH_START
+ready_fail() {
+    start_room 5 --ready "$2"
+    t0=$(date +%s%N)
+    lg "$1" --clients 5 --duration 2 --timeout-ms 1000 --start-timeout-ms 4500
+    ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+    check '[ $rc -ne 0 ] && [ "$(kv started "$D")" = 0 ]' "exit $rc, 0 of 5 started"
+    check "logsum $1"' && [ "$(lrs start_failed '"$3"')" = 5 ] && [ "$(lrs start_failed match_start_timeout)" = 0 ]' \
+        "log: 5 start_failed $3, none match_start_timeout"
+    check '[ $ms -lt 3000 ]' "ended in the READY step (${ms} ms, start timeout 4500)"
+}
+echo "== 14. room never answers READY: bots stop with ready_ack_timeout"
+ready_fail 14-ready-silent silent ready_ack_timeout
+echo "== 15. room refuses READY with ERROR, link stays open: bots stop with ready_refused"
+ready_fail 15-ready-refuse refuse ready_refused
 
 stop_room
 echo

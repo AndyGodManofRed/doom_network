@@ -24,6 +24,8 @@ int lgs_thread_init(lgs_thread_t *t, size_t cap)
     atomic_init(&t->unanswered, 0);
     atomic_init(&t->bytes_tx, 0);
     atomic_init(&t->bytes_rx, 0);
+    atomic_init(&t->frames_tx, 0);
+    atomic_init(&t->frames_rx, 0);
     atomic_init(&t->late_ticks, 0);
     if (cap > 0) {
         t->samples = calloc(cap, sizeof *t->samples);

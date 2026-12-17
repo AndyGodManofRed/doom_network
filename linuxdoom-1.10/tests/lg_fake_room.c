@@ -7,9 +7,14 @@
  * Lobby -> countdown when `expected` players are READY -> running.
  * Running: 35 Hz, players move in a 2048x2048 box, pistol hitscan,
  * 3 s respawn, 10 Hz snapshots. Rejects ROOM_FULL / MATCH_IN_PROGRESS.
+ * --idle-kick-ms MS closes a connection that sent no frame for MS (B05's
+ * 6 s rule; off by default).
+ * --ready silent / refuse answers READY with nothing / ERROR BAD_STATE and
+ * keeps the link (tests the loadgen's READY failure path).
  *
  * usage: lg_fake_room [--port P] [--expected N] [--capacity N]
- *                     [--countdown-ms MS] [--seed N]
+ *                     [--countdown-ms MS] [--seed N] [--idle-kick-ms MS]
+ *                     [--ready ack|silent|refuse]
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -40,6 +45,7 @@ typedef struct {
     int state;                  /* 0 free, 1 connected, 2 joined, 3 ready */
     uint32_t session;
     int pid;                    /* player slot, -1 none */
+    uint64_t last_rx;           /* last frame received */
 } conn_t;
 
 typedef struct {
@@ -53,12 +59,13 @@ typedef struct {
 
 static conn_t conns[MAX_CONN];
 static player_t pl[LGP_MAX_PLAYERS];
-static int expected = 100, capacity = 100, countdown_ms = 5000;
+static int expected = 100, capacity = 100, countdown_ms = 5000, idle_kick_ms;
 static int phase = LGP_LOBBY;
+static enum { READY_ACK, READY_SILENT, READY_REFUSE } ready_mode;
 static uint32_t tick, next_session = 1, event_id;
 static unsigned seed = 1;
 static uint64_t countdown_end;
-static unsigned long st_full, st_progress, st_slow, st_shots, st_hits, st_kills;
+static unsigned long st_full, st_progress, st_slow, st_shots, st_hits, st_kills, st_idle;
 static volatile sig_atomic_t stop;
 
 static uint64_t now_ns(void)
@@ -79,6 +86,19 @@ static void drop(conn_t *c)
     if (c->pid >= 0)
         pl[c->pid].used = 0;
     *c = (conn_t){ .fd = -1, .pid = -1 };
+}
+
+static void room_status(void);
+
+/* Peer closed or was kicked: a lobby player leaving cancels the countdown. */
+static void lose(conn_t *c)
+{
+    int was_lobby = c->state >= 2 && phase != LGP_RUNNING;
+    drop(c);
+    if (phase == LGP_COUNTDOWN)
+        phase = LGP_LOBBY;
+    if (was_lobby)
+        room_status();
 }
 
 static void send_to(conn_t *c, lgp_msg_t *m)
@@ -290,6 +310,8 @@ static void on_msg(conn_t *c, const lgp_msg_t *m, uint64_t now)
     }
     case LGP_READY: {
         if (c->state < 2) { send_error(c, m->request_id, LGP_E_BAD_STATE); return; }
+        if (ready_mode == READY_SILENT) return;
+        if (ready_mode == READY_REFUSE) { send_error(c, m->request_id, LGP_E_BAD_STATE); return; }
         c->state = 3;
         lgp_msg_t a = { .opcode = LGP_READY_ACK, .request_id = m->request_id };
         send_to(c, &a);
@@ -350,6 +372,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--capacity")) capacity = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--countdown-ms")) countdown_ms = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--seed")) seed = (unsigned)atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--idle-kick-ms")) idle_kick_ms = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--ready") && !strcmp(argv[i + 1], "ack")) ready_mode = READY_ACK;
+        else if (!strcmp(argv[i], "--ready") && !strcmp(argv[i + 1], "silent")) ready_mode = READY_SILENT;
+        else if (!strcmp(argv[i], "--ready") && !strcmp(argv[i + 1], "refuse")) ready_mode = READY_REFUSE;
         else { fprintf(stderr, "bad option %s\n", argv[i]); return 2; }
     }
     if (capacity > LGP_MAX_PLAYERS) capacity = LGP_MAX_PLAYERS;
@@ -391,7 +417,8 @@ int main(int argc, char **argv)
                 k++;
             if (fd >= 0 && k < MAX_CONN) {
                 setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-                conns[k] = (conn_t){ .fd = fd, .rx = lgp_conn_new(), .state = 1, .pid = -1 };
+                conns[k] = (conn_t){ .fd = fd, .rx = lgp_conn_new(), .state = 1, .pid = -1,
+                                     .last_rx = now };
             } else if (fd >= 0) {
                 close(fd);
             }
@@ -405,24 +432,28 @@ int main(int argc, char **argv)
             if (r <= 0) {
                 if (r < 0 && (errno == EAGAIN || errno == EINTR))
                     continue;
-                int was_lobby = c->state >= 2 && phase != LGP_RUNNING;
-                drop(c);
-                if (phase == LGP_COUNTDOWN)
-                    phase = LGP_LOBBY;      /* one left: cancel countdown */
-                if (was_lobby)
-                    room_status();
+                lose(c);
                 continue;
             }
             static lgp_msg_t m;
             int got = 0;
             if (lgp_feed(c->rx, buf, (size_t)r) < 0) { drop(c); continue; }
-            while (c->fd >= 0 && (got = lgp_next(c->rx, &m)) > 0)
+            while (c->fd >= 0 && (got = lgp_next(c->rx, &m)) > 0) {
+                c->last_rx = now;
                 on_msg(c, &m, now);
+            }
             if (c->fd >= 0 && got < 0) {
                 send_error(c, 0, LGP_E_BAD_FRAME);
                 drop(c);
             }
         }
+        for (int i = 0; idle_kick_ms > 0 && i < MAX_CONN; i++)
+            if (conns[i].fd >= 0 && now - conns[i].last_rx > (uint64_t)idle_kick_ms * 1000000ull) {
+                printf("FAKE_ROOM_IDLE_KICK session=%u\n", conns[i].session);
+                fflush(stdout);
+                st_idle++;
+                lose(&conns[i]);
+            }
         if (phase == LGP_COUNTDOWN && now >= countdown_end) {
             phase = LGP_RUNNING;
             int n = 0;
@@ -452,7 +483,7 @@ int main(int argc, char **argv)
         }
     }
     printf("FAKE_ROOM_EXIT tick=%u room_full=%lu in_progress=%lu slow_dropped=%lu "
-           "shots=%lu hits=%lu kills=%lu\n", tick, st_full, st_progress, st_slow,
-           st_shots, st_hits, st_kills);
+           "shots=%lu hits=%lu kills=%lu idle_kicked=%lu\n", tick, st_full, st_progress,
+           st_slow, st_shots, st_hits, st_kills, st_idle);
     return 0;
 }

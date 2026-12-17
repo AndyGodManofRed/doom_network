@@ -49,6 +49,7 @@
 | loadgen | `start_failed` | WARN | reason：ready_ack_timeout、match_start_timeout、server_error 等 |
 | loadgen | `connection_lost` | WARN | reason：silence（6 秒沒收到資料）或 closed |
 | loadgen | `loadgen_stats` | INFO | 每秒一筆：active、input_per_s、ack_per_s、snap_per_s、timeouts_total、errors_total |
+| loadgen | `loadgen_traffic` | INFO | 每秒一筆：全體與最忙 bot 的 frame 數、位元組數（[大廳心跳與流量統計](A04-lobby-traffic.md)新增） |
 | loadgen | `stop_requested` | INFO | 收到 SIGINT／SIGTERM |
 | loadgen | `loadgen_summary` | INFO | joined、started、input_sent、input_ok、input_timeouts、lost、ack_p99_us、hits |
 | launcher | `launcher_start` | INFO | bots、expect_players |
