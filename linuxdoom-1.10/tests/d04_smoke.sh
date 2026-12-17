@@ -222,8 +222,12 @@ check "2 hits, 3 kills, 2 respawns counted; 3 events for a life that was over we
     [ "$(field hits "$S4")" = 2 -a "$(field kills "$S4")" = 3 -a "$(field respawns "$S4")" = 2 -a "$(field stale "$S4")" = 3 -a "$(field bad "$S4")" = 0 ]
 check "own kills: $(field self_kills "$S4") (two kills by us, the third was our own death)" [ "$(field self_kills "$S4")" = 2 ]
 check "damage taken 15 + 85 = $(field damage_taken "$S4"); the old-life hit of 50 was not added" [ "$(field damage_taken "$S4")" = 100 ]
-check "red flash: peak $(field damage_peak "$S4"), gone at the end ($(field damagecount "$S4")) after the respawn" \
-    [ "$(field damage_peak "$S4")" -ge 15 -a "$(field damage_peak "$S4")" -le 100 -a "$(field damagecount "$S4")" = 0 ]
+# The hit of 15 comes 1.8 s (63 tics) before the fatal 85 and fades by 1
+# a tic, so the two never add up: the peak is the 85 alone. 100 here
+# would mean the flash does not fade. (damagecount at the end says
+# nothing: the respawn's reset clears it whatever happened before.)
+check "red flash: peak $(field damage_peak "$S4") is the fatal 85 alone, the earlier 15 had faded" \
+    [ "$(field damage_peak "$S4")" = 85 ]
 check "HUD lines posted: $(field hud_msgs "$S4"); the last one is \"$HUD\"" [ "$(field hud_msgs "$S4")" = 6 -a "$HUD" = "RESPAWNED - KILLS 2" ]
 check "respawned as life 2 at the new place (view x $(field view_x "$S4")), health 100" \
     [ "$(field view_x "$S4")" = $((START_X + 64)) -a "$(field life_id "$(pline combat 0)")" = 2 -a "$(field health "$(pline combat 0)")" = 100 ]
