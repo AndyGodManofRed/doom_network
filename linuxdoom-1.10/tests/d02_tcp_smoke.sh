@@ -65,6 +65,10 @@ now_ms() { date +%s%3N; }
 
 cd "$DOOMDIR" || exit 1
 mkdir -p linux "$TBIN" "$OUT"
+# D07: the client writes JSONL logs under "artifacts" in the current
+# directory unless told otherwise. That would be linuxdoom-1.10/artifacts
+# here, which git does not ignore: keep them with this run's evidence.
+export DNET_LOG_ROOT="$OUT/nlog"
 export DOOMWADDIR="$REPO"
 WAD=""
 for w in doom1.wad doom.wad doomu.wad; do [ -f "$REPO/$w" ] && WAD="$REPO/$w"; done

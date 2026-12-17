@@ -84,6 +84,10 @@ fi
 [ -f "$WAD" ] || { echo "FAIL: $WAD not found"; exit 2; }
 
 mkdir -p "$OUT" "$TBIN"
+# D07: the client writes JSONL logs under "artifacts" in the current
+# directory unless told otherwise. That would be linuxdoom-1.10/artifacts
+# here, which git does not ignore: keep them with this run's evidence.
+export DNET_LOG_ROOT="$OUT/nlog"
 cd "$DOOMDIR" || exit 2
 
 start_stub() {

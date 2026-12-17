@@ -328,10 +328,9 @@ if [ "$TSAN" = 0 ]; then
 elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1 && [ -x linux/tsan/linuxxdoom ]; then
     pass "ThreadSanitizer build"
     CLIENT="$DOOMDIR/linux/tsan/linuxxdoom"
-    # --no-self-damage: on this branch (cut before PR #26 reached it) a
-    # hit on ourselves ends a sanitizer build in z_zone.c with
-    # "Z_ChangeTag: an owner is required". See D07.md.
-    run tsan_full d04-combat "--players 3 --no-self-damage" -fakesnap_tics 450
+    # With the hits on ourselves: z_zone.c no longer ends a sanitizer
+    # build with "Z_ChangeTag: an owner is required" (PR #26).
+    run tsan_full d04-combat "--players 3" -fakesnap_tics 450
     check "tsan full session: exit code $rc" [ "$rc" -eq 0 ]
     pc "tsan full session: valid JSON lines" jsonl
     pc "tsan full session: two threads" threads
