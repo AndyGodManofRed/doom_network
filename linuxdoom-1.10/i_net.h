@@ -76,7 +76,8 @@ typedef struct
 #define I_NETEV_DOWN		2	// the source stopped by itself.
 					// TCP: code is I_NETEND_*
 #define I_NETEV_CONNECTED	3	// TCP: connected, HELLO queued
-#define I_NETEV_WELCOME		4	// TCP: code is our player_id
+#define I_NETEV_WELCOME		4	// TCP: code is our player_id,
+					// arg the session id
 #define I_NETEV_READY_ACK	5	// TCP: the room accepted READY
 #define I_NETEV_MATCH_START	6	// TCP: code is the player count
 
@@ -95,7 +96,23 @@ typedef struct
 {
     int			kind;		// I_NETEV_*
     int			code;
+    unsigned		arg;
 } i_netevent_t;
+
+// D03: the newest ROOM_STATUS. Not an event: a hundred players joining
+// send a burst of these, and only the newest one matters.
+#define I_NETROOM_LOBBY		0
+#define I_NETROOM_COUNTDOWN	1
+#define I_NETROOM_RUNNING	2
+#define I_NETROOM_STOPPING	3
+typedef struct
+{
+    int			phase;		// I_NETROOM_*
+    int			joined;
+    int			ready;
+    int			expected;
+    unsigned		countdown_ms;	// as sent, not counted down here
+} i_netroom_t;
 
 typedef struct
 {
@@ -140,6 +157,12 @@ typedef struct
     unsigned long	tcp_would_block;
     unsigned long	tcp_partial_writes;
     unsigned long	tcp_bytes_out;
+    // D03
+    int			tcp_ready_sent;		// READY was queued
+    long		tcp_ready_wait_ms;	// WELCOME until READY queued, -1
+    long		tcp_ready_flush_ms;	// queued until all of it was
+						// written to the socket, -1
+    unsigned long	tcp_pings_joined;	// PING sent before READY
 } i_netstats_t;
 
 // Prints "Error: ..." and exits with code 1. For command-line mistakes
@@ -151,8 +174,8 @@ void I_NetClientArgError (const char* fmt, ...);
 boolean I_NetClientConnectParms (const char** host, int* port);
 
 // Starts the network thread with the TCP source: connect, HELLO with
-// the SHA-256 of wadpath, READY after WELCOME, then SNAPSHOT in and
-// INPUT out. name is 1..24 of [A-Za-z0-9_-], checked by the caller.
+// the SHA-256 of wadpath, READY once WELCOME came and the main thread
+// called I_NetClientLevelReady, then SNAPSHOT in and INPUT out. name is 1..24 of [A-Za-z0-9_-], checked by the caller.
 // The thread opens and closes the socket itself. Returns
 // I_NETSTART_OK, or why nothing was started.
 #define I_NETSTART_OK		0
@@ -174,6 +197,14 @@ boolean I_NetClientStartFake (int fail_after, int fault);
 // Stops and joins the thread. Safe to call twice or without a start.
 // The TCP source first sends LEAVE and waits briefly for LEAVE_ACK.
 void I_NetClientStop (void);
+
+// D03: the main thread says the window is shown and the level loaded.
+// Until then the TCP source stays joined without READY and only keeps
+// the PING schedule. Safe to call more than once.
+void I_NetClientLevelReady (void);
+
+// D03: true when a ROOM_STATUS newer than the last one taken was copied.
+boolean I_NetClientGetRoom (i_netroom_t* out);
 
 // Non-blocking. Each returns true when it filled its argument.
 boolean I_NetClientGetSnapshot (d_snapshot_t* out);

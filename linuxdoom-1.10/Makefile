@@ -35,6 +35,7 @@ LOG_TEST = $(O)/tests/a03_log_test
 MOCK_SERVER = $(O)/tests/dnet-mock-server
 SERVER_CONFIG_TEST = $(O)/tests/b01_server_config_test
 SERVER_STARTUP_TEST = $(O)/tests/b01_startup_faults
+IPC_RECORD_TEST = $(O)/tests/b03_ipc_test
 PYTHON ?= python3
 MOCK_WAD ?= ../doom1.wad
 DNET_OBJS = $(addprefix $(O)/common/,n_proto.o n_proto_body.o n_crc.o n_time.o n_hash.o n_socket.o \
@@ -116,11 +117,12 @@ CLIENT_DEPS = $(CLIENT_OBJS:.o=.d)
 
 all:	 $(O)/linuxxdoom
 
-.PHONY: all clean lib server test-proto test-common test-logger test-mock-server test-server-config test-server-startup
+.PHONY: all clean lib server test-proto test-common test-logger test-mock-server test-server-config test-server-startup test-ipc-records
 
 clean:
 	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(COMMON_TESTS) $(LOG_TEST) $(MOCK_SERVER)
 	rm -f $(SERVER_CONFIG_TEST) $(SERVER_STARTUP_TEST) $(SERVER_OBJS) $(SERVER_DEPS) $(SERVER)
+	rm -f $(IPC_RECORD_TEST)
 	rm -f $(DNET_OBJS) $(DNET_DEPS) $(DNET_LIB) $(DNET_LIB).tmp
 
 lib: $(DNET_LIB)
@@ -204,6 +206,14 @@ test-server-startup: $(SERVER) $(SERVER_STARTUP_TEST)
 $(SERVER_STARTUP_TEST): tests/b01_startup_faults.c $(SERVER_OBJS) $(DNET_LIB) | $(O)/tests
 	$(CC) $(CPPFLAGS) $(DNET_CFLAGS) $< $(SERVER_OBJS) $(DNET_LIB) $(DNET_LIBS) \
 	    -Wl,--wrap=socketpair,--wrap=fork,--wrap=epoll_create1,--wrap=send,--wrap=close -o $@
+
+test-ipc-records: $(IPC_RECORD_TEST)
+	@printf '%s\n' '#include "i_ipc.h"' | $(CHECK_PROTO_HEADER)
+	@printf '%s\n' '#include "doomtype.h"' '#include "i_ipc.h"' | $(CHECK_PROTO_HEADER) -DLINUX
+	"$(IPC_RECORD_TEST)"
+
+$(IPC_RECORD_TEST): tests/b03_ipc_test.c tests/b03_ipc_vectors.c tests/b03_ipc_vectors.h i_ipc.c i_ipc.h n_proto.h n_types.h n_proto_internal.h n_crc_internal.h $(DNET_LIB) Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG $(filter %.c,$^) $(DNET_LIB) $(DNET_LIBS) -o $@
 
 $(O) $(O)/tests $(O)/common $(O)/lib $(O)/server:
 	mkdir -p $@
