@@ -43,6 +43,8 @@ make -s lib >>"$OUT/c01_build.log" 2>&1 && [ -f "$DNET_LIB" ] \
 srcs=$(sed -n 's/^[[:space:]]*\$(O)\/\([a-z0-9_]*\)\.o.*/\1/p' Makefile \
        | grep -vx -e i_video -e i_sound)
 srcs="$srcs i_main i_headless"
+# d_room: the Room logic that d_main.c's C05 test hook calls
+srcs="$srcs d_room"
 
 echo "== build headless objects into linux/server"
 objs=""

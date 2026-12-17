@@ -46,6 +46,9 @@ build_headless() {
     srcs=$(sed -n 's/^[[:space:]]*\$(O)\/\([a-z0-9_]*\)\.o.*/\1/p' "$src/Makefile" \
            | grep -vx -e i_video -e i_sound)
     srcs="$srcs i_main i_headless"
+    # C05: d_main.c calls the Room logic in d_room.c; the reference
+    # tree is older and has neither
+    if [ -f "$src/d_room.c" ]; then srcs="$srcs d_room"; fi
     for s in $srcs; do
         gcc $CFLAGS_BASE -DDOOM_HEADLESS -c "$src/$s.c" -o "$obj/$s.o" \
             2>>"$obj/build.log" \

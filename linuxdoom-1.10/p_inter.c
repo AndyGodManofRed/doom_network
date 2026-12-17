@@ -783,6 +783,7 @@ P_DamageMobj
     player_t*	player;
     fixed_t	thrust;
     int		temp;
+    int		lost;
 	
     if ( !(target->flags & MF_SHOOTABLE) )
 	return;	// shouldn't happen...
@@ -884,7 +885,12 @@ P_DamageMobj
     }
     
     // do the damage	
+    lost = target->health;	// C08: what it had, for the event
     target->health -= damage;	
+    // C08: a hit or a kill on a player, under the Room rules
+    if (player && fixedlevel)
+	G_RoomDamageEvent (source, target,
+			   lost - (target->health > 0 ? target->health : 0));
     if (target->health <= 0)
     {
 	P_KillMobj (source, target);

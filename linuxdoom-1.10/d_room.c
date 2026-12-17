@@ -11,6 +11,9 @@
 //	  RUNNING    MATCH_START sent; leavers are removed, nobody joins
 //	  STOPPING   the Master asked the Room to stop
 //
+//	INPUT (task C05): room_on_frame checks and keeps each player's
+//	newest INPUT; room_take_cmd turns it into one tic's command.
+//
 //-----------------------------------------------------------------------------
 
 #include <string.h>
@@ -156,6 +159,40 @@ static void R_FreeSlot (room_t* room, int id)
     if (s->state != ROOM_SLOT_FREE)
 	room->joined--;
     memset (s, 0, sizeof(*s));	// state = ROOM_SLOT_FREE
+}
+
+// C05: the value ranges of 03. The codec checks them too, but the
+// Room does not count on that: the C05 test hook hands DTOs to
+// room_on_frame directly. A move above 50 would let a player run
+// faster than the protocol allows.
+static bool R_InputValuesOk (const dnet_input_t* in)
+{
+    return in->forward >= DNET_INPUT_MOVE_MIN
+	&& in->forward <= DNET_INPUT_MOVE_MAX
+	&& in->strafe >= DNET_INPUT_MOVE_MIN
+	&& in->strafe <= DNET_INPUT_MOVE_MAX
+	&& (in->buttons & ~DNET_BUTTON_FIRE) == 0;
+}
+
+// C05: the newest valid INPUT replaces the one before. If no tic has
+// used the one before, its turn is dropped, not added (ADR22): count it.
+static void
+R_KeepInput
+( room_t*		room,
+  room_slot_t*		s,
+  const dnet_input_t*	in,
+  uint64_t		now_ns )
+{
+    if (s->has_input && s->input_unused)
+	room->inputs_superseded++;
+    room->inputs_accepted++;
+    s->input = *in;
+    s->has_input = true;
+    s->input_unused = true;
+    // past the clock's range the moves and fire do not last at all
+    if (dnet_deadline_after_ms (now_ns, ROOM_INPUT_HOLD_MS,
+				&s->hold_end_ns) != DNET_OK)
+	s->hold_end_ns = now_ns;
 }
 
 // After one or more slots were freed: a missing player cancels the
@@ -313,6 +350,7 @@ room_on_frame
     room_slot_t*	s;
     room_action_t*	a;
     const dnet_input_t*	in;
+    uint16_t		status;
     int			id;
 
     if (header->opcode == DNET_OP_HELLO)
@@ -376,15 +414,30 @@ room_on_frame
 		     DNET_ERROR_INVALID_INPUT, false, "input_seq not increasing");
 	    return;
 	}
+	// C05: a refused INPUT changes nothing, not even last_input_seq
+	if (!R_InputValuesOk (in))
+	{
+	    R_Error (out, route, header, s->session_id,
+		     DNET_ERROR_INVALID_INPUT, false, "input value out of range");
+	    return;
+	}
 	s->last_input_seq = in->input_seq;
-	s->input = *in;
-	s->has_input = true;
+	// C05: a dead player's moves and fire have no effect: status 1,
+	// and the INPUT is not kept
+	if (room->cfg.player_alive
+	    && !room->cfg.player_alive (room->cfg.alive_ctx, id))
+	    status = DNET_INPUT_PLAYER_DEAD;
+	else
+	{
+	    status = DNET_INPUT_ACCEPTED;
+	    R_KeepInput (room, s, in, now_ns);
+	}
 	a = R_Reply (out, route, header, DNET_OP_INPUT_ACK, s->session_id);
 	if (a)
 	{
 	    a->body.input_ack.input_seq = in->input_seq;
 	    a->body.input_ack.accept_tick = room->tick;
-	    a->body.input_ack.status = DNET_INPUT_ACCEPTED;
+	    a->body.input_ack.status = status;
 	}
 	return;
 
@@ -540,5 +593,47 @@ room_tick
 
       default:
 	return;
+    }
+}
+
+
+//
+// room_take_cmd (task C05)
+//  The newest INPUT becomes this tic's command. If several INPUTs came
+//  in since the last tic, only the newest is here: R_KeepInput already
+//  dropped the others.
+//
+void
+room_take_cmd
+( room_t*		room,
+  int			player_id,
+  uint64_t		now_ns,
+  room_cmd_t*		cmd )
+{
+    room_slot_t*	s;
+
+    memset (cmd, 0, sizeof(*cmd));
+    if (player_id < 0 || player_id >= room->cfg.expected
+	|| room->phase != DNET_PHASE_RUNNING)
+	return;
+    s = &room->slot[player_id];
+    if (s->state != ROOM_SLOT_PLAYING || !s->has_input)
+	return;
+
+    // the first tic that uses this INPUT: its turn, once
+    if (s->input_unused)
+    {
+	cmd->turn = s->input.turn;
+	s->input_unused = false;
+	s->processed_seq = s->input.input_seq;
+	room->inputs_applied++;
+    }
+    // moves and fire only until the hold ends, so a player whose
+    // INPUTs stop does not keep walking and firing
+    if (!dnet_deadline_expired (now_ns, s->hold_end_ns))
+    {
+	cmd->forward = s->input.forward;
+	cmd->strafe = s->input.strafe;
+	cmd->fire = (s->input.buttons & DNET_BUTTON_FIRE) != 0;
     }
 }

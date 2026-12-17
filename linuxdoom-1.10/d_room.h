@@ -14,6 +14,9 @@
 //	IPC dispatch (B04) turns the outbox into TO_CLIENT and
 //	ROOM_BROADCAST records with B's IPC API.
 //
+//	C05 adds room_take_cmd: once per tic it turns each player's
+//	newest INPUT into the command the game applies.
+//
 //	With the legacy DOOM headers, include doomtype.h before this file
 //	(n_types.h brings in <stdbool.h>).
 //
@@ -28,6 +31,8 @@
 #define ROOM_OUT_MAX			8	// actions one call may append
 #define ROOM_DEFAULT_COUNTDOWN_MS	5000u
 #define ROOM_STATUS_PERIOD_MS		1000u	// during COUNTDOWN
+#define ROOM_INPUT_HOLD_MS		250u	// C05: moves and fire last this
+						// long after their INPUT
 
 // Where a message came from: the routing fields of the IPC header.
 // The Client never chooses these.
@@ -53,6 +58,11 @@ typedef struct
     // NULL means yes. C07 supplies the engine check.
     bool	(*can_spawn_all) (void* ctx);
     void*	spawn_ctx;
+
+    // C05: is this player alive? NULL means every player is. A dead
+    // player's INPUT gets INPUT_ACK status 1 and moves nothing.
+    bool	(*player_alive) (void* ctx, int player_id);
+    void*	alive_ctx;
 } room_config_t;
 
 typedef enum
@@ -103,11 +113,24 @@ typedef struct
     uint8_t		kind;		// DNET_CLIENT_GRAPHICAL / SIMULATED
     char		name[DNET_MAX_NAME_SIZE + 1];
 
-    // Latest accepted INPUT. C05 applies it to the world.
-    uint32_t		last_input_seq;
-    bool		has_input;
-    dnet_input_t	input;
+    // INPUT: C03 keeps the newest, C05 turns it into tic commands.
+    uint32_t		last_input_seq;	// newest input_seq that got an ACK
+    bool		has_input;	// input holds an INPUT to use
+    dnet_input_t	input;		// newest accepted INPUT
+    bool		input_unused;	// no tic has used input yet
+    uint64_t		hold_end_ns;	// its moves and fire stop here
+    uint32_t		processed_seq;	// input_seq a tic used last; goes
+					// to SNAPSHOT last_processed_seq
 } room_slot_t;
+
+// C05: what one player does in one tic, from the newest INPUT.
+typedef struct
+{
+    int16_t	forward;	// -50..50
+    int16_t	strafe;		// -50..50
+    int16_t	turn;		// angleturn delta
+    bool	fire;
+} room_cmd_t;
 
 typedef struct
 {
@@ -122,6 +145,12 @@ typedef struct
     bool		waiting_spawn;	// all READY but no legal start yet
     uint16_t		player_count;	// players at MATCH_START
     room_slot_t		slot[ROOM_MAX_PLAYERS];	// index = player_id
+
+    // C05 INPUT counts, for C08's log: accepted (status 0), used by a
+    // tic, and replaced before any tic used them.
+    uint32_t		inputs_accepted;
+    uint32_t		inputs_applied;
+    uint32_t		inputs_superseded;
 } room_t;
 
 // 0 on success, -1 if the configuration is invalid.
@@ -174,5 +203,19 @@ room_tick
   uint64_t		now_ns,
   uint32_t		server_tick,
   room_out_t*		out );
+
+// C05: call once per tic for every player, before the game tick, and
+// put the result in that player's ticcmd. Rules (03 INPUT, ADR22):
+// - turn only in the first tic that uses an INPUT: a turn is never
+//   applied twice, and a replaced INPUT's turn is never added;
+// - forward, strafe and fire until ROOM_INPUT_HOLD_MS after the INPUT
+//   arrived, then 0.
+// All zero when the player is not playing or has sent no INPUT.
+void
+room_take_cmd
+( room_t*		room,
+  int			player_id,
+  uint64_t		now_ns,
+  room_cmd_t*		cmd );
 
 #endif
