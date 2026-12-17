@@ -63,6 +63,12 @@ typedef struct
     // player's INPUT gets INPUT_ACK status 1 and moves nothing.
     bool	(*player_alive) (void* ctx, int player_id);
     void*	alive_ctx;
+
+    // B04b: a player of the match left (LEAVE, CLIENT_GONE or its
+    // Worker lost): the engine removes the body. Called once, while the
+    // slot is freed. NULL means nothing to remove.
+    void	(*player_removed) (void* ctx, int player_id);
+    void*	removed_ctx;
 } room_config_t;
 
 typedef enum

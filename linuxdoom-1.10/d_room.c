@@ -154,6 +154,9 @@ static void R_FreeSlot (room_t* room, int id)
 {
     room_slot_t*	s = &room->slot[id];
 
+    // B04b: only a player of the match has a body in the world
+    if (s->state == ROOM_SLOT_PLAYING && room->cfg.player_removed)
+	room->cfg.player_removed (room->cfg.removed_ctx, id);
     if (s->state == ROOM_SLOT_READY)
 	room->ready--;
     if (s->state != ROOM_SLOT_FREE)
