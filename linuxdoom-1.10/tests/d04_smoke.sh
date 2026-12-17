@@ -315,8 +315,8 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     run tsan_combat d04-combat "--players 3" -fakesnap_tics 500
     check "tsan combat: clean run, $(field events "$S4") events, $(field stale "$S4") for an old life" \
         [ "$rc" -eq 0 -a "$(field events "$S4")" = 10 -a "$(field stale "$S4")" = 3 ]
-    check "tsan combat: with the red flash (damage taken $(field damage_taken "$S4"), peak $(field damage_peak "$S4"))" \
-        [ "$(field damage_taken "$S4")" = 100 -a "$(field damage_peak "$S4")" -ge 15 ]
+    check "tsan combat: with the red flash (damage taken $(field damage_taken "$S4"), peak $(field damage_peak "$S4") is the fatal 85 alone)" \
+        [ "$(field damage_taken "$S4")" = 100 -a "$(field damage_peak "$S4")" = 85 ]
     run tsan_early d04-early "--players 3" -fakesnap_tics 300
     check "tsan early hits: clean run, $(field dmg_applied "$S4") added when the life came, $(field dmg_discarded "$S4") never due" \
         [ "$rc" -eq 0 -a "$(field dmg_applied "$S4")" = 62 -a "$(field dmg_discarded "$S4")" = 78 -a "$(field damage_peak "$S4")" = 55 ]
