@@ -12,8 +12,17 @@
  *
  * Usage: tcp_stub --port N --wad FILE [--scenario NAME] [--pause-ms N]
  *                 [--dribble] [--max-ms N] [--player-id N]
- *                 [--ack-delay-ms N]
+ *                 [--ack-delay-ms N] [--players N] [--no-self-damage]
  * It prints "STUB_READY" when listening and one "stub summary:" line.
+ *
+ * D04: the d04-* scenarios send --players N records (1..100) from fixed
+ * scripts and, for two of them, COMBAT_EVENT frames. Positions are a grid
+ * that no simulation checked: the players may stand inside walls or each
+ * other. The scripts say what a client must cope with, not what the real
+ * Room will send.
+ *
+ * d04-early: COMBAT_EVENT frames for the client's NEXT life arrive a
+ * second before the snapshot that shows that life (the review of PR #28).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -38,14 +47,20 @@ enum {
     SC_SLOW_READ, SC_STALL, SC_NO_PONG, SC_SHUTDOWN, SC_BAD_SESSION,
     SC_ERROR_RECOVER,
     /* D03 */
-    SC_LOBBY, SC_COUNTDOWN, SC_COUNTDOWN_CANCEL, SC_NO_READY_ACK
+    SC_LOBBY, SC_COUNTDOWN, SC_COUNTDOWN_CANCEL, SC_NO_READY_ACK,
+    /* D04: keep these last, see IS_D04 */
+    SC_D04_CROWD, SC_D04_CHURN, SC_D04_LIFE, SC_D04_SELFWAIT,
+    SC_D04_COMBAT, SC_D04_FLOOD, SC_D04_EARLY
 };
+#define IS_D04 (scenario >= SC_D04_CROWD)
 static const char *sc_names[] = {
     "normal", "wad-mismatch", "match-in-progress", "no-welcome",
     "disconnect-after-start", "error-then-close", "bad-crc", "half-frame",
     "slow-read", "stall", "no-pong", "shutdown", "bad-session",
     "error-then-recover",
-    "lobby", "countdown", "countdown-cancel", "no-ready-ack"
+    "lobby", "countdown", "countdown-cancel", "no-ready-ack",
+    "d04-crowd", "d04-churn", "d04-life", "d04-selfwait", "d04-combat",
+    "d04-flood", "d04-early"
 };
 #define SC_COUNT ((int)(sizeof sc_names / sizeof sc_names[0]))
 
@@ -180,10 +195,233 @@ static uint32_t self_angle = START_ANGLE;
 static uint32_t tick, last_seq_done;
 static int self_fire;
 
-static int send_snapshot(int corrupt, size_t cut)
+/*
+ * D04 scripts. k counts the snapshots since MATCH_START (10 a second).
+ * Nothing happens before k = 20: the client's opening screen wipe stops
+ * its tics for about a second, and it only ever applies the newest
+ * snapshot, so a step shorter than that could pass unseen.
+ *
+ * Index 0 is the client itself, 1.. are the others. ids[] maps an index
+ * to a player_id: --player-id for index 0, then the lowest ids left.
+ */
+#define D04_FLOOD_EVENTS 3000
+static int players_n = 2; /* --players */
+static uint16_t ids[DNET_MAX_PLAYERS];
+static int d04_events, d04_snap_players;
+/* --no-self-damage: events that hit the client carry damage 0, so its
+ * screen never flashes red. For sanitizer runs only, see d04_smoke.sh. */
+static int d04_no_self_damage;
+static uint32_t d04_event_id;
+
+static void d04_ids(void)
+{
+    int i, id = 0;
+    ids[0] = (uint16_t)player_id;
+    for (i = 1; i < players_n; i++, id++) {
+        if (id == player_id)
+            id++;
+        ids[i] = (uint16_t)id;
+    }
+}
+
+/* A living player of index i standing on its grid place. */
+static dnet_player_record_t *d04_add(dnet_snapshot_t *s, int i)
+{
+    dnet_player_record_t *r = &s->players[s->player_count++];
+    r->player_id = ids[i];
+    r->flags = DNET_PLAYER_ALIVE;
+    r->life_id = 1;
+    r->x = START_X + (i % 10) * 24 * 65536;
+    r->y = START_Y + (i / 10) * 24 * 65536;
+    r->angle = i ? 0x80000000u : self_angle;
+    r->health = 100;
+    r->pose = DNET_POSE_STAND;
+    r->ammo = DNET_AMMO_UNLIMITED;
+    r->weapon_pose = DNET_WEAPON_IDLE;
+    if (!i) {
+        r->last_processed_seq = last_seq_done;
+        r->weapon_pose = self_fire ? DNET_WEAPON_FIRE : DNET_WEAPON_IDLE;
+    }
+    return r;
+}
+
+static void d04_dead(dnet_player_record_t *r, int frame, int waiting)
+{
+    r->flags = waiting ? DNET_PLAYER_WAITING_SPAWN : 0;
+    r->health = 0;
+    r->pose = DNET_POSE_DEAD;
+    r->pose_frame = (uint16_t)(frame > 6 ? 6 : frame);
+    r->weapon_pose = DNET_WEAPON_HIDDEN;
+    if (waiting) {
+        /* 03_protocol_v1.md: a placeholder, not a place to draw. */
+        r->x = r->y = r->z = 0;
+        r->angle = 0;
+    }
+}
+
+static void d04_event(int kind, int attacker, int victim, uint32_t life,
+                      int damage, int health_after)
+{
+    dnet_combat_event_t *e = &tx.body.combat_event;
+    memset(&tx, 0, sizeof tx);
+    e->event_id = ++d04_event_id;
+    e->server_tick = tick;
+    e->attacker = kind == DNET_COMBAT_RESPAWN ? DNET_NO_ATTACKER : ids[attacker];
+    e->victim = ids[victim];
+    e->victim_life_id = life;
+    e->damage = (uint16_t)(d04_no_self_damage && victim == 0 ? 0 : damage);
+    e->health_after = (uint16_t)health_after;
+    e->kind = (uint16_t)kind;
+    send_msg(DNET_OP_COMBAT_EVENT, 0, SESSION, 0, 0);
+    d04_events++;
+}
+
+/* The events of step k, sent before the snapshot of that step. */
+static void d04_events_at(int k)
+{
+    int i;
+    if (scenario == SC_D04_FLOOD && k == 20) {
+        for (i = 0; i < D04_FLOOD_EVENTS; i++)
+            d04_event(DNET_COMBAT_HIT, 1, 0, 1, 1, 99);
+        printf("stub: %d COMBAT_EVENT in one burst\n", D04_FLOOD_EVENTS);
+    }
+    if (scenario == SC_D04_EARLY) {
+        /* The client is index 0. Its snapshots (below) show life 1 dead
+         * from k = 20, life 2 from k = 40, life 4 from k = 53 and life 6
+         * from k = 73: every event here but the first and the one at
+         * k = 42 names a life the client has not been shown yet. */
+        switch (k) {
+        case 20: d04_event(DNET_COMBAT_KILL, 1, 0, 1, 10, 0); break;
+        case 30: /* life 2 is hit twice while the screen shows the corpse */
+            d04_event(DNET_COMBAT_RESPAWN, 0, 0, 2, 0, 100);
+            d04_event(DNET_COMBAT_HIT, 1, 0, 2, 30, 70);
+            d04_event(DNET_COMBAT_HIT, 1, 0, 2, 25, 45);
+            break;
+        case 42: d04_event(DNET_COMBAT_HIT, 1, 0, 1, 50, 50); break; /* old life */
+        case 50: /* life 3 is never shown; life 4 is */
+            d04_event(DNET_COMBAT_HIT, 1, 0, 3, 40, 60);
+            d04_event(DNET_COMBAT_HIT, 1, 0, 4, 7, 93);
+            d04_event(DNET_COMBAT_HIT, 1, 0, 3, 5, 55);
+            break;
+        case 70: d04_event(DNET_COMBAT_HIT, 1, 0, 5, 33, 67); break; /* never shown */
+        }
+        return;
+    }
+    if (scenario != SC_D04_COMBAT)
+        return;
+    switch (k) {
+    case 20: d04_event(DNET_COMBAT_HIT, 0, 1, 1, 20, 80); break;
+    case 22: d04_event(DNET_COMBAT_HIT, 1, 0, 1, 15, 85); break;
+    case 24: d04_event(DNET_COMBAT_KILL, 0, 1, 1, 80, 0); break;
+    case 30: d04_event(DNET_COMBAT_RESPAWN, 0, 1, 2, 0, 100); break;
+    case 32: d04_event(DNET_COMBAT_HIT, 0, 1, 1, 20, 60); break;  /* old life */
+    case 34: d04_event(DNET_COMBAT_KILL, 0, 2, 1, 100, 0); break;
+    case 40: d04_event(DNET_COMBAT_KILL, 1, 0, 1, 85, 0); break;
+    case 50: d04_event(DNET_COMBAT_RESPAWN, 0, 0, 2, 0, 100); break;
+    case 52: d04_event(DNET_COMBAT_HIT, 1, 0, 1, 50, 35); break;  /* old life */
+    case 54: d04_event(DNET_COMBAT_RESPAWN, 0, 1, 1, 0, 100); break; /* old life */
+    }
+}
+
+static int send_snapshot_d04(int k)
 {
     dnet_snapshot_t *s = &tx.body.snapshot;
     dnet_player_record_t *r;
+    int i;
+
+    d04_events_at(k);
+
+    memset(&tx, 0, sizeof tx);
+    s->server_tick = tick;
+    s->phase = DNET_PHASE_RUNNING;
+    s->self_id = PLAYER_ID;
+    s->self_last_processed_seq = last_seq_done;
+
+    for (i = 0; i < players_n; i++) {
+        switch (scenario) {
+        case SC_D04_CROWD:
+            r = d04_add(s, i);
+            if (i) { /* the others shuffle on the spot */
+                r->x += ((k + i) % 8) * 65536;
+                r->pose = DNET_POSE_MOVE;
+                r->pose_frame = (uint16_t)((k + i) & 3);
+            }
+            break;
+
+        case SC_D04_CHURN:
+            /* The upper half leaves and returns, then every odd one. */
+            if (k >= 20 && k < 35 && i >= (players_n + 1) / 2) break;
+            if (k >= 50 && k < 65 && (i & 1)) break;
+            d04_add(s, i);
+            break;
+
+        case SC_D04_LIFE:
+            if (i == 1) {
+                /* dies, waits, respawns; later a new life at once */
+                r = d04_add(s, i);
+                if (k >= 20 && k < 30) d04_dead(r, k - 20, 0);
+                else if (k >= 30 && k < 40) d04_dead(r, 6, 1);
+                else if (k >= 40 && k < 55) { r->life_id = 2; r->y += 128 * 65536; }
+                else if (k >= 55) { r->life_id = 3; r->x += 128 * 65536; r->y += 128 * 65536; }
+            } else if (i == 2) {
+                /* joins late, leaves, comes back as a new life */
+                if (k >= 40 && k < 50) { r = d04_add(s, i); r->life_id = 5; d04_dead(r, 3, 0); }
+                else if (k >= 60) { r = d04_add(s, i); r->life_id = 6; r->y -= 64 * 65536; }
+            } else {
+                d04_add(s, i);
+            }
+            break;
+
+        case SC_D04_SELFWAIT:
+            /* The client dies and is never given a spawn again. */
+            r = d04_add(s, i);
+            if (!i && k >= 20 && k < 30) d04_dead(r, k - 20, 0);
+            else if (!i && k >= 30) d04_dead(r, 6, 1);
+            break;
+
+        case SC_D04_COMBAT:
+            r = d04_add(s, i);
+            if (i == 0) {
+                r->kills = k >= 34 ? 2 : k >= 24 ? 1 : 0;
+                r->ammo = k >= 56 ? 60000 : k >= 36 ? 37 : DNET_AMMO_UNLIMITED;
+                if (k >= 22 && k < 40) r->health = 85;
+                else if (k >= 40 && k < 46) d04_dead(r, k - 40, 0);
+                else if (k >= 46 && k < 50) d04_dead(r, 6, 1);
+                else if (k >= 50) { r->life_id = 2; r->x += 64 * 65536; }
+            } else if (i == 1) {
+                if (k >= 20 && k < 24) r->health = 80;
+                else if (k >= 24 && k < 30) d04_dead(r, k - 24, 0);
+                else if (k >= 30) r->life_id = 2;
+            } else if (i == 2 && k >= 34) {
+                d04_dead(r, k - 34, 0);
+            }
+            break;
+
+        case SC_D04_EARLY:
+            r = d04_add(s, i);
+            if (i == 0) {
+                if (k >= 20 && k < 40) d04_dead(r, k - 20, 0);
+                else if (k >= 40 && k < 53) { r->life_id = 2; r->health = 45; r->x += 64 * 65536; }
+                else if (k >= 53 && k < 73) { r->life_id = 4; r->health = 93; }
+                else if (k >= 73) r->life_id = 6;
+            }
+            break;
+
+        default: /* SC_D04_FLOOD */
+            d04_add(s, i);
+            break;
+        }
+    }
+    d04_snap_players = s->player_count;
+    return send_msg(DNET_OP_SNAPSHOT, 0, SESSION, 0, 0);
+}
+
+static int send_snapshot_k(int corrupt, size_t cut, int k)
+{
+    dnet_snapshot_t *s = &tx.body.snapshot;
+    dnet_player_record_t *r;
+    if (IS_D04)
+        return send_snapshot_d04(k);
     memset(&tx, 0, sizeof tx);
     s->server_tick = tick;
     s->phase = DNET_PHASE_RUNNING;
@@ -217,6 +455,11 @@ static int send_snapshot(int corrupt, size_t cut)
     return send_msg(DNET_OP_SNAPSHOT, 0,
                     scenario == SC_BAD_SESSION ? SESSION + 1 : SESSION,
                     corrupt, cut);
+}
+
+static int send_snapshot(int corrupt, size_t cut)
+{
+    return send_snapshot_k(corrupt, cut, 0);
 }
 
 /* Counts INPUTs in the last second, like a server rate limit would. */
@@ -408,6 +651,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--dribble")) dribble = 1;
         else if (!strcmp(argv[i], "--player-id") && i + 1 < argc) player_id = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ack-delay-ms") && i + 1 < argc) ack_delay_ms = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--players") && i + 1 < argc) players_n = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--no-self-damage")) d04_no_self_damage = 1;
         else if (!strcmp(argv[i], "--scenario") && i + 1 < argc) {
             int k;
             scenario = -1;
@@ -417,12 +662,16 @@ int main(int argc, char **argv)
             i++;
         }
     }
-    if (port <= 0 || !wad_path || scenario < 0) {
+    if (port <= 0 || !wad_path || scenario < 0
+        || players_n < 1 || players_n > (int)DNET_MAX_PLAYERS
+        || player_id < 0 || player_id >= (int)DNET_MAX_PLAYERS) {
         fprintf(stderr, "usage: tcp_stub --port N --wad FILE [--scenario NAME]"
                         " [--pause-ms N] [--dribble] [--max-ms N]"
-                        " [--player-id N] [--ack-delay-ms N]\n");
+                        " [--player-id N] [--ack-delay-ms N] [--players N]"
+                        " [--no-self-damage]\n");
         return 2;
     }
+    d04_ids();
 
     st.seq_ok = st.session_ok = 1;
     lfd = socket(AF_INET, SOCK_STREAM, 0);
@@ -531,7 +780,7 @@ int main(int argc, char **argv)
         if (!started && start_at && now >= start_at) {
             memset(&tx, 0, sizeof tx);
             tx.body.match_start.server_tick = tick;
-            tx.body.match_start.player_count = 2;
+            tx.body.match_start.player_count = IS_D04 ? (uint16_t)players_n : 2;
             tx.body.match_start.match_seed = 1;
             send_msg(DNET_OP_MATCH_START, 0, SESSION, 0, 0);
             started = 1;
@@ -605,7 +854,7 @@ int main(int argc, char **argv)
                     break;
                 }
             }
-            ok = send_snapshot(0, 0);
+            ok = send_snapshot_k(0, 0, snaps - 1);
             if (ok < 0) { st.peer_closed = 1; break; }
         }
     }
@@ -630,6 +879,9 @@ int main(int argc, char **argv)
            st.pings_before_ready, st.inputs_before_start, st.script_sent,
            ready_at && peer_closed_at ? (long long)((peer_closed_at - ready_at) / 1000000) : -1LL,
            welcome_at && peer_closed_at ? (long long)((peer_closed_at - welcome_at) / 1000000) : -1LL);
+    if (IS_D04)
+        printf("stub d04: players=%d last_snapshot_players=%d events=%d\n",
+               players_n, d04_snap_players, d04_events);
     dnet_decoder_destroy(dec);
     close(fd);
     return 0;
