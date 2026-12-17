@@ -5,3 +5,5 @@
 
 - **圖形 Client 顯示失聯或 Server 關閉原因**。由 D 規劃在關閉視窗前顯示原因，並和 A 核對 launcher 等待及退出行為。本階段沿用終端的原因與退出碼。
 - **公開協定支援環境傷害事件（方案 1）**。若要通知 Client 無攻擊者的 HIT／KILL，由 B 對齊規格、共用 codec 與測資，C 核對匯出，A、D 核對 bot 統計及 HUD。本次固定 E1M1 採方案 2，C08 記錄計數並在編碼前略過該筆 HIT／KILL。[#30 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7798047407)
+- **Server 支援任意檔名的 WAD**。由 C 規劃 Room 依 WAD 內容判斷 `gamemode`，B 放寬 `--wad` 的檔名檢查，並補改名檔案、不支援內容與錯誤診斷的測試。本階段只接受引擎認得的標準 IWAD 檔名。[WAD 選檔與啟動失敗](plans/B/cross_team_integration.md)
+- **圖形 Client 指定 WAD 路徑**。由 D 規劃讓 Client 直接載入指定檔案，不依 `DOOMWADDIR` 的檔名優先順序選檔，A 核對 launcher 的參數傳遞。本階段 T16 沿用 D 現有的選檔流程。

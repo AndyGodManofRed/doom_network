@@ -52,7 +52,7 @@
 | RUNNING中玩家斷線後的房間行為 | 全員，C03前 | 確認其他玩家繼續、不補入，或改成結束／回LOBBY／允許補入 |
 | 多Worker的accept分配機制 | B、A，B01/B02前 | 在共享listen＋EPOLLEXCLUSIVE、SO_REUSEPORT、Master傳FD或Linux spike後選擇間定案 |
 | Master與子程序的啟動回報／控制通道 | B、C，B01控制介面凍結前 | 確認獨立控制FD的READY／FATAL格式與啟動逾時；STOP提案帶原因及同機monotonic排空期限。核對控制與資料EOF先後 |
-| IPC佇列的byte上限與最大record可送性 | B、C，B03前 | 已完成 Linux spike，擬採每方向 256 則／256 KiB；量測與邊界案例見 [B03 任務紀錄](plans/B/tasks/B03.md)。待 B 核准 C 核對後的通道契約，並以正式 API 重跑 |
+| IPC佇列的byte上限與最大record可送性 | B、C，B03前 | 已完成 Linux spike，擬採每方向 256 則／256 KiB；量測與邊界案例見 [B03 任務紀錄](plans/B/tasks/B03.md)。C 核對後由 B 核准通道契約，正式 API 的真 socket 驗收已隨 [#32](https://github.com/AndyGodManofRed/doom_network/pull/32) 合併；真 Room 接線待 B04 |
 | A01快照`pose_frame`對照 | B、C、D，A01介面凍結前 | 審protocol v1提案的合法序號、C匯出及D呈現，核對固定bytes與非法端點 |
 | B04加入取消、IPC EOF／queue-full隔離 | C、B，B03／B04 IPC介面凍結前 | 核對完整route、`CLIENT_GONE(session=0)`、FIFO及延遲WELCOME，確認可靠通知滿載時由EOF清理 |
 | B05限流與2秒request timeout | B提出，A／D審Client，C審Room，B05前 | 確認總frame／byte額度、PING、INPUT滾動上限、兩個IPC方向的無進展條件及Client的2秒請求表 |
@@ -126,3 +126,4 @@
 - Worker 完整送出 LEAVE_ACK 後關閉該玩家 TCP；沿用 ADR25 的 ERROR 旗標契約。Room 運行中沿用 FATAL，加專用原因碼；控制 EOF 與子程序退出作為備援。C 確認 B04b 負責運行中角色清除，C08 後續快照省略離線者。STOP 的 12-byte Body 用同機 CLOCK_MONOTONIC 絕對排空期限，解析、測資、FATAL 原因碼及重複通知收尾留待 B06。[C 確認](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7797454130)
 - 依訊息用途分別定義期限，細節與公開協定修訂待 A、C、D 核對。圖形斷線提示移到[後續工作](future_work.md)。只有完整 1＋99 通過驗收才安排現場聯機展示。相關任務指派與正式狀態維持原有紀錄。[六項回覆與驗收](plans/B/cross_team_integration.md)
 - 固定 E1M1 的 C08 環境傷害採方案 2。A 沿用跳過錯過的 INPUT 時槽，B05 將 100 bot 正常負載與卡頓尖峰分項驗收。測試參數和正式 Worker 門檻待 B05 定稿。[C08 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7798047407) · [B05 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7800696191)
+- 本階段 `--wad` 只接受引擎認得的標準 IWAD 檔名，不支援任意檔名；WAD 可放在其他目錄但須有效。Server 設定、握手 SHA-256 與 Room 實際載入須為同一檔。B 在 Server 讀設定時檢查檔名與可讀性，C 以 `-iwad` 載入同一路徑並計算 SHA-256，初始化失敗依 B01 約定回 FATAL，`I_Error` 直接結束時以控制 EOF 為備援。T16 沿用 D 現有選檔流程，依內容判斷 `gamemode` 與 Client 指定 WAD 路徑列入後續工作。B 決定，待 C 在 #30 確認。[C 的提問](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7809510631) · [WAD 選檔與啟動失敗](plans/B/cross_team_integration.md)

@@ -1,13 +1,13 @@
 # B 接續工作與跨組確認
 
-2026-12-17 核對 GitHub，遠端 `main-dev` 位於 `cc347ec`（本文件的原始程式比對基準為 `c9cad7c`）。B01 啟動批次（#21）、B03 標頭與固定測資（#23）、C03 房間狀態機（#24）和 D03 READY／倒數接線（#25）已合併。**B03 正式 IPC 首批已由 [#32](https://github.com/AndyGodManofRed/doom_network/pull/32) 送審。** B03 的量測與容量提案見任務紀錄，請在 Draft PR #30 一併回覆下方六項問題。以下記錄開工順序與交接檢查點，正式任務狀態由任務板維護人更新。[B01 交接](tasks/B01.md) · [B03 任務紀錄](tasks/B03.md) · [Draft PR #30](https://github.com/AndyGodManofRed/doom_network/pull/30) · [任務板](../../08_decisions_tasks.md)
+2026-12-18 核對 GitHub，遠端 `main-dev` 位於 `449db4e`（本文件的原始程式比對基準為 `c9cad7c`）。B01 啟動批次（#21）、B03 標頭與固定測資（#23）、C03 房間狀態機（#24）、D03 READY／倒數接線（#25）已合併。**B03 正式 IPC 資料通道首批已由 [#32](https://github.com/AndyGodManofRed/doom_network/pull/32) 合併（`a584e06`）。** 六項問題的回覆集中在 [PR #30](https://github.com/AndyGodManofRed/doom_network/pull/30)。以下記錄開工順序與交接檢查點，正式任務狀態由任務板維護人更新。[B01 交接](tasks/B01.md) · [B03 任務紀錄](tasks/B03.md) · [任務板](../../08_decisions_tasks.md)
 
-A 的 loadgen／launcher Logging（[#22](https://github.com/AndyGodManofRed/doom_network/pull/22)）與 C02 的固定世界規則（[#27](https://github.com/AndyGodManofRed/doom_network/pull/27)）已合併。[#31](https://github.com/AndyGodManofRed/doom_network/pull/31) 已送審 C05–C09 的相關批次與 B04a，D04 的 [#28](https://github.com/AndyGodManofRed/doom_network/pull/28) 仍開放。共同測試需記錄實際版本、對端與驗收結果。
+已合併：A 的 loadgen／launcher Logging（[#22](https://github.com/AndyGodManofRed/doom_network/pull/22)）與大廳 PING、每秒流量統計及 READY_ACK 失敗處理（[#33](https://github.com/AndyGodManofRed/doom_network/pull/33)），C02 固定世界規則（[#27](https://github.com/AndyGodManofRed/doom_network/pull/27)），C05–C09 與 B04a（[#31](https://github.com/AndyGodManofRed/doom_network/pull/31)），D04（[#28](https://github.com/AndyGodManofRed/doom_network/pull/28)）及 D05（[#34](https://github.com/AndyGodManofRed/doom_network/pull/34)）。審查中：C 的 B04b b1（[#35](https://github.com/AndyGodManofRed/doom_network/pull/35)）、D07（[#36](https://github.com/AndyGodManofRed/doom_network/pull/36)）。共同測試需記錄實際版本、對端與驗收結果。
 
 | 順序 | 工作 | 開工條件與交付 |
 | --- | --- | --- |
-| 1 | B03 正式 IPC 傳輸 | B、C 確認每方向容量與滿載規則後，交付非阻塞通道、待送佇列、錯誤與 EOF 回報。 |
-| 2 | B02 Worker 連線表與事件迴圈 | 以 B01、A02、A03 sendq 和 B03 傳輸接上共用 listener、accept／epoll、封包解析及連線狀態。A 已確認共用 listener 的量測足以接續 B02，正式 Worker 接上後再用 100 個 bot 重跑。 |
+| 1 | B03 正式 IPC 傳輸 | 首批已合併：非阻塞通道、待送佇列、錯誤與雙向 EOF 回報。真 Room 接線驗收依 B04。 |
+| 2 | B02 Worker 連線表與事件迴圈 | 以 B01、A02、A03 sendq 和 B03 傳輸接上共用 listener、accept／epoll、封包解析及連線狀態。B 已核准 v1.1 首批範圍（連線表、TCP 接收、HELLO 轉送與加入取消），任務紀錄隨 B02 實作 PR 提交。A 已確認共用 listener 的量測足以接續 B02，正式 Worker 接上後再用 100 個 bot 重跑。 |
 | 3 | B03 指定連線回覆 | 有 B02 連線表後，用 Worker、connection ID 與 generation 將回覆送回原連線，驗證舊 generation 和加入取消。 |
 | 4 | B02 假 Room 驗收 | 至少兩個 Worker 使用正式 TCP codec 與 IPC 跑通請求和回覆。 |
 | 5 | B03 跨 Worker 廣播 | 假 Room 往返通過後，驗證快照扇出、各 Client 的 session／self 及 CRC。 |
@@ -25,9 +25,9 @@ A 的 loadgen／launcher Logging（[#22](https://github.com/AndyGodManofRed/doom
 
 | 編號與時點 | 請誰回覆 | 要決定的事情 | 回覆與證據 |
 | --- | --- | --- | --- |
-| 1．B03 傳輸前 | B、C | 每方向 256 則／256 KiB、快照替換、可靠訊息滿載及雙向 EOF 處理能否採用？ | B 獲授權核准本批契約，以 C 確認 Room 端行為為前提。[C 附三項條件同意](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7789058633)。`ipc_channel_recv` 已確認對錯誤 Worker ID 回 `IPC_INVALID`。[#32](https://github.com/AndyGodManofRed/doom_network/pull/32) 已送審通道 API 與獨立真 socket 驗證，真 Room 接線待 B04。 |
+| 1．B03 傳輸前 | B、C | 每方向 256 則／256 KiB、快照替換、可靠訊息滿載及雙向 EOF 處理能否採用？ | B 獲授權核准本批契約，以 C 確認 Room 端行為為前提。[C 附三項條件同意](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7789058633)。`ipc_channel_recv` 已確認對錯誤 Worker ID 回 `IPC_INVALID`。通道 API 與獨立真 socket 驗證已隨 [#32](https://github.com/AndyGodManofRed/doom_network/pull/32) 合併，真 Room 接線待 B04。 |
 | 2．B02／B04 接線前 | B、C | 是否採用下列 FD 交接、控制訊息、加入取消、拒絕後關線與回覆順序？C03 的輸出如何交給 B？ | [C 同意分工與啟動流程](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7791251362)。B 已選定由 Worker 送完 `LEAVE_ACK` 再關線；C 已確認。B04a 的 WELCOME 固定測資成果見 [#31](https://github.com/AndyGodManofRed/doom_network/pull/31)。B04b 負責離線時移除世界角色，不計擊殺；C08 核對快照省略離線者。 |
-| 3．接入 B05 前 | A、B、C、D | 能否在大廳及倒數維持心跳、按請求配對回覆，並通過延遲開始與正常尖峰測試？ | A 會補大廳心跳及每秒 frame／bytes；C 提供 Room 回覆；D 已有替身測試。B 已選定依訊息用途定義期限，具體規則仍待 A、C、D 核對。 |
+| 3．接入 B05 前 | A、B、C、D | 能否在大廳及倒數維持心跳、按請求配對回覆，並通過延遲開始與正常尖峰測試？ | A 的大廳心跳（從 WELCOME 起每 2 秒 PING）及每秒 frame／bytes 已隨 [#33](https://github.com/AndyGodManofRed/doom_network/pull/33) 合併；C 提供 Room 回覆；D 已有替身測試，缺 PONG 判失聯目前只在遊戲中測過。B 已選定依訊息用途定義期限，具體規則仍待 A、C、D 核對。 |
 | 4．B03 廣播與 C08 前 | B、C、D，A 驗證 | B 提供私有快照編碼入口，C 提供玩家資料與事件，A、D 核對各自收到的內容。是否接受下列欄位、順序和溢位處理？ | C 同意欄位及事件分工，A 同意在 C08 後驗證。固定 E1M1 採 [方案 2](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7798047407)，C08 記錄無攻擊者的環境傷害並在編碼前略過該筆 HIT／KILL。方案 1 列入 [Future Work](../../future_work.md)。 |
 | 5．B06／B07 前 | B、C，A、D 驗證 | 是否接受停止原因、時限、Worker 隔離、控制與資料通道先後中斷的處理？ | B 選定延用 `FATAL` 並新增運行中原因碼，控制 EOF／子程序退出作為備援。C 核對控制契約；A、D 依 B06 定案核對退出與紀錄。 |
 | 6．共同建置前 | A、B、C、D | 請各自提供來源清單、執行命令、測試版本與時段。能否共用下列地圖、啟動順序、run ID 與驗收方式？ | A、C、D 已提供替身測試或建置資訊。待同版命令、測試時段及真 Room 證據；完整 1＋99 通過才安排現場聯機。 |
@@ -58,8 +58,22 @@ int d_room_main(int control_fd, int epoll_fd, int data_fd[4],
 | --- | --- |
 | 控制端、epoll、設定、Logger | C 在函式期間借用，沿用已註冊的控制端。B 的子程序外層負責最後關閉 FD 與 Logger。控制 EOF 時 C 停止新工作並返回，測試 Master 提早消失。 |
 | 4 個資料 FD | 陣列索引對應 Worker 0–3。入口接手資料端，C 逐一呼叫 B 的 `ipc_channel_init`，成功由 channel 接管，失敗由 C 關閉尚未移交的 FD。出錯或返回前移除事件監聽並關閉已建立的 channel。注入第 3 個初始化失敗，核對無重複關閉及 FD 殘留。 |
-| Room 設定 | C 將 `expected_players`、episode、map 帶入 `room_config_t`，用實際 WAD 計算 SHA-256，設 35 Hz 模擬、10 Hz 快照、預設 5 秒倒數。C 選定並記錄本局 `match_seed`。正式倒數前接 C07 的 `can_spawn_all`，無合法位置就留在大廳並記錄原因。 |
+| Room 設定 | C 將 `expected_players`、episode、map 帶入 `room_config_t`，用 `-iwad` 載入的同一路徑計算 WAD SHA-256（見下節），設 35 Hz 模擬、10 Hz 快照、預設 5 秒倒數。C 選定並記錄本局 `match_seed`。正式倒數前接 C07 的 `can_spawn_all`，無合法位置就留在大廳並記錄原因。 |
 | 就緒 | 保留兩個 byte 的 GO／READY／FATAL。Room 由 C 回報一次，Worker 由 B 在 listener 和 IPC 都能處理事件後回報。外層移除重複 READY。沿用 B01 的 3 秒啟動期限，地圖初始化失敗建議回 `03 03`。驗證錯誤地圖、逾時和子程序提早退出時 Master 回收程序，只有五個子程序都就緒才印出 `B01_READY`。 |
+
+### B01／B04／T16｜WAD 選檔與啟動失敗（B、C，D、A 配合）
+
+**決議（B，2026-12-17）。** 本階段 `--wad` 只接受引擎認得的標準 IWAD 檔名，不支援任意檔名。WAD 可放在 Server 工作目錄以外的位置，但必須是有效檔案。Server 設定、握手 SHA-256 與 Room 實際載入的必須是同一個檔案。T16 沿用 D 現有的選檔流程，不擴大 Client 範圍。依 WAD 內容判斷 `gamemode` 與 Client 指定 WAD 路徑列入 [Future Work](../../future_work.md)。C 在 [#35](https://github.com/AndyGodManofRed/doom_network/pull/35) 加入的 `-iwad` 與此方向一致。[C 的提問](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7809510631)
+
+| 階段 | 主責與檢查 | 失敗時 |
+| --- | --- | --- |
+| ① Server 讀設定（fork 前） | B：`--wad` 須可讀、是一般檔案，檔名為引擎認得的 7 個標準名之一（與 `D_IdentifyIwad` 相同清單）。現行 `i_server.c` 只檢查可開啟，檔名檢查隨 B04b b3 的 B 端接線補上。 | 印出欄位與原因，非 0 退出。不開 listener、不 fork、不印 `B01_READY`。 |
+| ② Room 初始化 | C：b3 組引擎參數時傳 `-iwad <--wad 的路徑>`，不靠 `DOOMWADDIR` 選檔。引擎驗檔頭、E1M1 存在與出生點數量，再以同一路徑計算 SHA-256 填入 `room_config_t`。 | 依 B01 約定先回 `FATAL 03 03` 再結束。若 `I_Error` 直接結束程序，Master 由控制 EOF 或子程序退出進入同一條回收路徑。C 在 b3 確認能否在 `I_Error` 前送出 FATAL。 |
+| ③ 玩家加入 | C（已實作於 C03）：HELLO 的 `wad_sha256` 與 Room 不符時回 `WAD_MISMATCH`。 | 該連線收到 ERROR 後關閉，其他玩家不受影響。 |
+
+Master 在所有子程序 READY 前收到 FATAL、控制 EOF 或超過 3 秒，會回收全部子程序且不印 `B01_READY`；退出碼對照待 B06 定稿。C 以 headless 量測 E1M1 載入與百人生成約 106–113 ms，正式 Room 的初始化時間於 B04c 重測。
+
+**部署限制。** A 的 launcher 把 Client 的 `DOOMWADDIR` 設為 `--wad` 所在目錄，Client 依舊引擎檔名優先順序選檔，並以實際載入檔案計算 SHA-256。該目錄中優先順序最高的 IWAD 必須就是目標 WAD，否則連線會被 `WAD_MISMATCH` 拒絕而不會用錯圖。T16 的案例與主責見[測試矩陣](../../06_test_delivery.md)。
 
 ### B02／B03／B04｜從加入到離開（B、C，A、D 驗證）
 
@@ -91,7 +105,7 @@ C 依序處理每次 `room_on_*` 或 `room_tick` 的輸出，先消費再重設 
 | 情境 | 建議行為 | 誰負責驗證 |
 | --- | --- | --- |
 | 正常 35 Hz 負載 | 沿用 v1 每個滾動秒最多 70 筆 INPUT。A 的 loadgen 落後時跳過錯過的 INPUT 時槽。 | A 用 100 bot 量正常流量，依既有計畫補每秒 frame／bytes。B 核對流量可通過，C 在真 Room 聯測回報 tick 負載與延遲。 |
-| 卡頓尖峰 | 獨立驗證短時間 INPUT 集中到達及恢復正常流量。尖峰長度、短窗口粒度與通過門檻待 B05 定稿。 | D 沿用 `tests/d02_tcp_smoke.sh` 尖峰替身場次核對輸入合併與節流；B 在正式 Worker 驗證限流、恢復及其他連線持續前進。分別記錄短窗口流量及每秒總量。[#30 確認](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7800696191) |
+| 卡頓尖峰 | 獨立驗證短時間 INPUT 集中到達及恢復正常流量。尖峰長度、短窗口粒度與通過門檻待 B05 定稿。 | D 的 `tests/d02_tcp_smoke.sh` 第 10 步只驗 Client **送出端**：主執行緒每 tic 給多筆輸入時只留最新、開火取聯集，兩筆至少間隔 20 ms；不含短時間集中到達與恢復。Worker **到達端**的尖峰、TCP 積壓後集中交付、限流與恢復，由 B05 的正式 Worker 案例驗證，並確認同一 Worker 的其他連線持續前進。分別記錄短窗口流量及每秒總量。TCP 積壓可能讓守規矩的 Client 在到達端超過 70 筆，B05 訂門檻時須納入。[#30 確認](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7800696191) · [D 的說明](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7809311045) |
 | 持續超額 | Worker 擋下超額資料，每條連線每秒最多回一次 `RATE_LIMIT`，10 秒內達 20 次拒絕即關閉該連線。 | B 同時跑超額與正常 Client，確認同一 Worker 的正常玩家仍收到回覆。 |
 | 心跳與請求 | 依 v1，HELLO 和收齊一個 frame 各限 3 秒。Client 每 2 秒 PING，6 秒無有效 PONG 判失聯。Server 依 6 秒無有效 frame 判斷。現行規格寫一般請求等 2 秒。B 已決定提出逐種訊息的期限與逾時動作表，由 A、C、D 核對計時起點、回覆配對及晚到 ACK。單筆 INPUT_ACK 遺失先記錄、維持連線是待確認提案。 | C 收到合法 READY 即回 ACK，A、D 驗證等待其他玩家期間仍能維持連線。 |
 | IPC 壓力 | Worker → Room 的筆數或 bytes 達 75% 就暫停讀取 Client，兩者都低於 50% 才恢復。每個方向各自從佇列非空開始計時，每送完一筆重設，排空即停止。連續 2 秒無進展就隔離該通道。 | B、C 分別測持續有進展與完全停滯。可靠訊息無法入列時立即依 B03 處理。 |
@@ -101,7 +115,7 @@ C 依序處理每次 `room_on_*` 或 `room_tick` 的輸出，先消費再重設 
 建議以 Master 第一次收到關閉要求或判定 Room 故障的時間為起點。重複訊號可加快終止，沿用原本的 5 秒總期限。
 
 1. B 透過控制通道送 `STOP`，原因碼提案為 1 操作員要求、2 Room 故障、3 內部失敗。Worker 停止接新連線，盡力送 `SERVER_SHUTDOWN`，以入列時剩餘的排空毫秒數填 `grace_ms`，上限 1000。
-2. C 完成當前處理後停止新 tick 和快照，於第 1 秒截止前排空既有資料並收尾。A 停止 bot 並保存統計，D 顯示關閉提示並結束網路執行緒。A、D 都要測收到通知與直接收到 EOF 的路徑。
+2. C 完成當前處理後停止新 tick 和快照，於第 1 秒截止前排空既有資料並收尾。A 停止 bot 並保存統計。D 結束網路執行緒，在終端印出原因並以退出碼結束；畫面提示列入 [Future Work](../../future_work.md)。A、D 都要測收到通知與直接收到 EOF 的路徑。
 3. B 在第 3 秒對殘留程序送 TERM，第 4 秒送 KILL，5 秒內完成回收與 Logger 關閉。建議退出碼為正常 0、設定或啟動失敗 2、Room 意外退出 3、強制 KILL 或內部失敗 4。B 與 A 核對啟動器判讀，驗證重複 Ctrl+C 後無殘留程序且 port 可重用。
 
 **控制與資料同時中斷**。建議 STOP 沿用架構提案，在獨立控制 FD 送 type 6、12-byte Body（原因、保留欄、同機 monotonic 絕對排空期限）。B 提供控制收送與固定測資，C 接 `room_on_stop()`。同輪先處理控制通知。若 Room 資料 EOF 先到，Worker 停止接收新業務，保留控制端與 TCP 可寫事件最多 1 秒。若收到 STOP 就沿用 Master 原期限，控制 EOF 或逾時就關閉連線並退出。B、C 交換事件順序驗 T20。另檢查 B01 子程序繼承的 SIGTERM 遮罩，驗證 TERM 能生效或依期限升級，並記錄實際退出原因。
@@ -121,7 +135,7 @@ C 依序處理每次 `room_on_*` 或 `room_tick` 的輸出，先消費再重設 
 建議 B 在 `linuxdoom-1.10` 提供 `make client server loadgen lib`，產出 `linux/linuxxdoom`、`linux/doom-server`、`linux/doom-loadgen` 與 `linux/lib/libdnet.a`。C 列出無畫面引擎來源，B 以 `-std=gnu89 -DDOOM_HEADLESS` 編譯到建議目錄 `linux/server/headless/`，驗證 Server 可在無 DISPLAY 環境啟動。以上是正式建置目標，待整合後以乾淨重建驗收。
 
 1. **同版建置**。B 彙整四人已整合的 commit、實際建置命令、WAD SHA-256、地圖、設定、執行檔及日誌目錄。A 提供 loadgen 與 launcher 的來源和依賴，建議 B 另提供 `make launcher` 產出 `linux/run-1plus99`。D 提供 X11、顯示環境和 Client 參數。B 保留原單機建置並測試啟動。
-2. **地圖一致**。以 E1M1 為共同基準。依 [PR #27](https://github.com/AndyGodManofRed/doom_network/pull/27) 已合併的固定世界規則，C 在 Room 載圖前啟用固定規則，D 在相同規則下產生 MAPSUMMARY。雙方比對摘要、地圖與 WAD，任一不符就停止使用該版展示。另測錯誤 WAD 連線被拒。
+2. **地圖一致**。以 E1M1 為共同基準。依 [PR #27](https://github.com/AndyGodManofRed/doom_network/pull/27) 已合併的固定世界規則，C 在 Room 載圖前啟用固定規則，D 在相同規則下產生 MAPSUMMARY。雙方比對摘要、地圖與 WAD，任一不符就停止使用該版展示。另測錯誤 WAD 連線被拒，WAD 選檔與啟動失敗依上方「WAD 選檔與啟動失敗」小節及 T16。
 3. **同一批次**。測試人員先指定唯一 `DNET_RUN_ID`，分別傳給外部 Server 與 launcher。已合併的 [PR #22](https://github.com/AndyGodManofRed/doom_network/pull/22) 讓 launcher 沿用外部值。整合時核對 Server、Room、各 Worker、launcher、loadgen 與圖形端日誌能依同一 ID 查到。各角色依[Logging 規格](../../11_logging.md)驗證欄位、掉筆與關閉。
 4. **啟動順序**。B 先以 `--workers 4 --expected-players N --episode 1 --map 1` 和約定的 `--listen`、`--port`、`--wad` 啟動 Server。A 等待 Master 的 `B01_READY`，以 `--client`、`--loadgen`、`--host`、`--port`、`--wad`、`--bots` 啟動 launcher。D 印出 `client_ready player_id=… session=…` 後才啟動 N−1 個 bot。建議沿用 launcher 等畫面 60 秒、等 bot 加入 30 秒，任一步失敗只清理 A 啟動的子程序，由 B 負責 Server 收尾。[啟動器](../../../../../linuxdoom-1.10/tools/run_1plus99.c) · [圖形端就緒訊息](../../../../../linuxdoom-1.10/d_net.c)
 
@@ -149,5 +163,7 @@ C 依序處理每次 `room_on_*` 或 `room_tick` 的輸出，先消費再重設 
 - C 的正式批准適用於當時文件與回覆條件，A、D 的留言按各自內容記錄。後續實作與整合仍需各批證據。B 的核准權限於 B03 傳輸批次，以 C 確認 Room 端的 API 行為為前提。
 - B、C 接線前定義 STOP 的 12-byte Body 解析與測資、運行中 FATAL 原因碼與 Master 行為。重複 FATAL／EOF／子程序退出只能啟動一次 B06 收尾。A、D 待核對退出碼及紀錄。各角色另提供可測 commit、對端與共同測試時段。
 - C 已回覆 B04b 的實作提案：拆出可返回的 `D_DoomInit()`，由 Room 組合舊引擎所需參數並接管事件迴圈。開局載圖順序、來源清單與旗標由 B／C 在 B04b 核對，正式 `doom-server` 由 B 從 Room 子程序接入口。[C 的接線提案](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7805183468)
-- B 側確認的 WAD 方向是讓 Room 載入 `--wad` 指定的確切檔案，握手 SHA-256 對應同一檔。只設定 `DOOMWADDIR` 會讓舊引擎依名稱優先順序選檔。請 C 核對接法，驗收加入同目錄多份 WAD 情境。[B 回覆](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7807256047)
+- B 側確認的 WAD 方向是讓 Room 載入 `--wad` 指定的確切檔案，握手 SHA-256 對應同一檔。只設定 `DOOMWADDIR` 會讓舊引擎依名稱優先順序選檔。[B 回覆](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7807256047) C 在 B04b b1 加入 headless 專用的 `-iwad`，以同目錄多份 WAD 重現問題並驗證修正，並詢問是否支援任意檔名。[C 的回覆](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7809510631) B 決定本階段只接受標準 IWAD 檔名，分工與失敗處理見 WAD 小節，待 C 在 #30 確認。
 - 排程先驗證 C 提案的 `CLOCK_MONOTONIC` 絕對期限、`epoll_wait()` 與有界補跑。聯測記錄 tick 遲到、補跑次數和其他 Worker 進度。INPUT 的 `accept_tick` 用於對照受理時間，實際套用由快照的 `last_processed_seq`／`self_last_processed_seq` 及位置驗證。正式驗收留在 B04b／B04c，C 依 #31 合併後的流程補任務計畫。
+- **#31 審查**。B 在 `d89a346` 要求修正兩項：`accept_tick` 只表示 Room 接受輸入的 tick，實際套用看快照的 `last_processed_seq`；C08a 仍有 `KILL(attacker=65535)` 進入編碼，須補齊方案 2。C 以 `5f5c77f`（無攻擊者傷害只計數、不進事件佇列）與 `cad9aa4`（`B04.md` 說明）修正，B 於 `cad9aa4` 核准，#31 已合併。[B 的 Request Changes](https://github.com/AndyGodManofRed/doom_network/pull/31#pullrequestreview-6388657318) · [B 的核准](https://github.com/AndyGodManofRed/doom_network/pull/31#pullrequestreview-6391886738)
+- **`9a1fa37` 複核**。A 核准 B05 負載分工。[A 的核准](https://github.com/AndyGodManofRed/doom_network/pull/30#pullrequestreview-6392716869) D 維持核准，請 B 修正 B06 終端輸出與 B05 卡頓尖峰的證據範圍，兩處已更新。[D 的複核](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7809311045)
