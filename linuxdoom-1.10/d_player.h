@@ -163,6 +163,11 @@ typedef struct player_s
     // True if secret level has been done.
     boolean		didsecret;	
 
+    // C06 (Room rules): tics since this player died, and how many
+    // times the player has respawned in this level (life_id).
+    int			deadtics;
+    int			lifeid;
+
 } player_t;
 
 

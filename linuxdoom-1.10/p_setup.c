@@ -844,6 +844,10 @@ P_SetupLevel
     // C02: decide this level's rules once, before any thing spawns.
     // A demo that goes on to its next level keeps the original rules.
     fixedlevel = fixedrules && !demoplayback;
+    // C07: the Room rules spawn players on their own spot table. Build
+    // it while no body is in the level, so no player blocks a spot.
+    if (fixedlevel)
+	G_BuildSpawnSpots (episode, map);
     P_LoadThings (lumpnum+ML_THINGS);
     
     // if deathmatch, randomly spawn the active players

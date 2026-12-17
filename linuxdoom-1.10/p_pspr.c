@@ -651,7 +651,10 @@ A_FirePistol
     S_StartSound (player->mo, sfx_pistol);
 
     P_SetMobjState (player->mo, S_PLAY_ATK2);
-    player->ammo[weaponinfo[player->readyweapon].ammo]--;
+    // C06: the Room rules give unlimited ammo (01), so the pistol
+    // never counts down (04: never below zero either).
+    if (!fixedlevel)
+	player->ammo[weaponinfo[player->readyweapon].ammo]--;
 
     P_SetPsprite (player,
 		  ps_flash,

@@ -68,6 +68,9 @@ rcsid[] = "$Id: g_game.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 
 
 
+// C08: the public SNAPSHOT/COMBAT_EVENT DTOs. After the DOOM headers:
+// its <stdbool.h> false/true macros would break doomtype.h's enum.
+#include "n_types.h"
 #include "g_game.h"
 
 
@@ -437,6 +440,61 @@ void G_BuildTiccmd (ticcmd_t* cmd)
 } 
  
 
+#ifdef DOOM_HEADLESS
+//
+// G_RoomTiccmd (task C05)
+//  The Room's G_BuildTiccmd: a player's ticcmd from the command the
+//  Room took from that player's newest INPUT (room_take_cmd).
+//  Only the fire button is passed on. Network input must never pause
+//  or save the game (BT_SPECIAL), press use (BT_USE opens doors and
+//  makes a dead player respawn the old way) or change weapons
+//  (BT_CHANGE). The Room has checked the ranges; clamp anyway, to the
+//  protocol's 50 rather than MAXPLMOVE, which -turbo scales: a larger
+//  move would let a player run faster than the protocol allows.
+//
+#define ROOM_MOVE_MAX	50
+
+void
+G_RoomTiccmd
+( ticcmd_t*	cmd,
+  int		forward,
+  int		strafe,
+  int		turn,
+  boolean	fire )
+{
+    memset (cmd, 0, sizeof(*cmd));
+
+    if (forward > ROOM_MOVE_MAX)
+	forward = ROOM_MOVE_MAX;
+    else if (forward < -ROOM_MOVE_MAX)
+	forward = -ROOM_MOVE_MAX;
+    if (strafe > ROOM_MOVE_MAX)
+	strafe = ROOM_MOVE_MAX;
+    else if (strafe < -ROOM_MOVE_MAX)
+	strafe = -ROOM_MOVE_MAX;
+
+    cmd->forwardmove = forward;
+    cmd->sidemove = strafe;
+    cmd->angleturn = turn;
+    if (fire)
+	cmd->buttons = BT_ATTACK;
+}
+
+//
+// G_PlayerAlive (task C05)
+//  Can this player act: in the game, alive and with a body? The Room
+//  asks before it accepts an INPUT (INPUT_ACK status 1 when not).
+//
+boolean G_PlayerAlive (int playernum)
+{
+    return playernum >= 0 && playernum < MAXPLAYERS
+	&& playeringame[playernum]
+	&& players[playernum].playerstate == PST_LIVE
+	&& players[playernum].mo != NULL;
+}
+#endif
+
+
 //
 // G_DoLoadLevel 
 //
@@ -479,6 +537,7 @@ void G_DoLoadLevel (void)
 	if (playeringame[i] && players[i].playerstate == PST_DEAD) 
 	    players[i].playerstate = PST_REBORN; 
 	memset (players[i].frags,0,sizeof(players[i].frags)); 
+	players[i].lifeid = 0;		// C06: life_id counts per level
     } 
 		 
     P_SetupLevel (gameepisode, gamemap, 0, gameskill);    
@@ -805,11 +864,13 @@ void G_PlayerReborn (int player)
     int		killcount;
     int		itemcount;
     int		secretcount; 
+    int		lifeid;
 	 
     memcpy (frags,players[player].frags,sizeof(frags)); 
     killcount = players[player].killcount; 
     itemcount = players[player].itemcount; 
     secretcount = players[player].secretcount; 
+    lifeid = players[player].lifeid;	// C06: kept across lives
 	 
     p = &players[player]; 
     memset (p, 0, sizeof(*p)); 
@@ -818,6 +879,7 @@ void G_PlayerReborn (int player)
     players[player].killcount = killcount; 
     players[player].itemcount = itemcount; 
     players[player].secretcount = secretcount; 
+    players[player].lifeid = lifeid;
  
     p->usedown = p->attackdown = true;	// don't do anything immediately 
     p->playerstate = PST_LIVE;       
@@ -877,7 +939,11 @@ G_CheckSpot
 	
     // spawn a teleport fog 
     ss = R_PointInSubsector (x,y); 
-    an = ( ANG45 * (mthing->angle/45) ) >> ANGLETOFINESHIFT; 
+    // C06: unsigned, so the product wraps instead of overflowing a
+    // signed int: for angles 180..315 the old signed result went
+    // negative and indexed finecosine far out of bounds (a crash on
+    // 64-bit Linux). The fog only moves; P_Random is not touched.
+    an = ( (angle_t)ANG45 * (angle_t)(mthing->angle/45) ) >> ANGLETOFINESHIFT;
  
     mo = P_SpawnMobj (x+20*finecosine[an], y+20*finesine[an] 
 		      , ss->sector->floorheight 
@@ -895,8 +961,9 @@ G_CheckSpot
 // C04 interim: a legal place for a player when no free spot was found.
 // The map records player starts only for thing types 1-4, so
 // playerstarts[4..MAXPLAYERS-1] stay all zero and must not be used.
-// Players placed here may stand on top of each other; C07 replaces
-// this with waiting for a free spot.
+// Players placed here may stand on top of each other. C07: only the
+// original rules still come here; the Room rules (fixedlevel) use the
+// spawn spot table and wait instead.
 //
 static mapthing_t* G_FallbackSpot (int playernum)
 {
@@ -923,16 +990,242 @@ static mapthing_t* G_FallbackSpot (int playernum)
 
 
 //
-// G_DeathMatchSpawnPlayer 
-// Spawns a player at one of the random death match spots 
-// called at level load and each death 
+// Spawn spots (task C07)
+//  Under the Room rules (fixedlevel) players are born and reborn on a
+//  table of spots built when the level loads, instead of on the map's
+//  few deathmatch starts (E1M1 has 5). The spots are the points of a
+//  64-unit grid where a player's body fits. Bodies have radius 16, so
+//  two bodies on different spots never touch: 100 players never stand
+//  on top of each other. On E1M1 the grid covers only the big central
+//  room, where A's bots fight (C02 measured 236 spots there); on other
+//  maps the whole map.
 //
-void G_DeathMatchSpawnPlayer (int playernum) 
-{ 
-    int             i,j; 
-    int				selections; 
-	 
-    selections = deathmatch_p - deathmatchstarts; 
+#define SPAWNSPACING	64
+#define MAXSPAWNSPOTS	512
+
+static mapthing_t	spawnspots[MAXSPAWNSPOTS];
+static int		numspawnspots;
+static unsigned		spawnrand;	// the table's generator, not P_Random
+unsigned		spawnseed;
+int			spawnlimit;
+
+// E1M1's big central room (C02): sectors 5, 20, 22, 23 and 47, and the
+// nukage pool 13, which -fixedrules makes harmless.
+static const short	e1m1room[] = { 5, 13, 20, 22, 23, 47 };
+
+// A small generator of its own (an LCG), so the spawn order neither
+// uses nor shifts P_Random, which the game's shots depend on.
+static unsigned G_SpawnRandom (void)
+{
+    spawnrand = spawnrand * 1103515245u + 12345u;
+    return (spawnrand >> 16) & 0xffff;
+}
+
+//
+// G_SpotFits (C02's D_HeadlessFits, moved here for C07)
+//  Whether a body fits with its center at (x,y):
+//  1. the point is inside the map: on the front (right) side of every
+//     seg of its subsector (behind a wall is the void outside the map);
+//  2. P_CheckPosition: no wall, blocking line or other thing is in the
+//     way of the body's box;
+//  3. the opening there is at least as tall as the body.
+//
+boolean G_SpotFits (mobj_t* mo, fixed_t x, fixed_t y)
+{
+    subsector_t*	ss;
+    seg_t*		seg;
+    long long		dx, dy, px, py;
+    int			i;
+
+    ss = R_PointInSubsector (x, y);
+    for (i=0, seg=&segs[ss->firstline] ; i<ss->numlines ; i++, seg++)
+    {
+	// Cross product in map units: > 0 means left of the seg, which is
+	// its back side (the subsector is on the right, the front side).
+	dx = (seg->v2->x - seg->v1->x) >> FRACBITS;
+	dy = (seg->v2->y - seg->v1->y) >> FRACBITS;
+	px = (x - seg->v1->x) >> FRACBITS;
+	py = (y - seg->v1->y) >> FRACBITS;
+	if (dx*py - dy*px > 0)
+	    return false;
+    }
+    if (!P_CheckPosition (mo, x, y))
+	return false;
+    return tmceilingz - tmfloorz >= mo->height;
+}
+
+// A player-shaped body that is not in the world, to test spots before
+// the players have bodies. It picks nothing up, and it has a player so
+// that lines which block only monsters do not block it.
+static void G_SpawnTestBody (mobj_t* mo)
+{
+    memset (mo, 0, sizeof(*mo));
+    mo->type = MT_PLAYER;
+    mo->info = &mobjinfo[MT_PLAYER];
+    mo->radius = mobjinfo[MT_PLAYER].radius;
+    mo->height = mobjinfo[MT_PLAYER].height;
+    mo->flags = mobjinfo[MT_PLAYER].flags & ~MF_PICKUP;
+    mo->player = &players[0];
+}
+
+static boolean G_InSpawnArea (int episode, int map, sector_t* sec)
+{
+    int		i;
+
+    if (gamemode == commercial || episode != 1 || map != 1)
+	return true;
+    for (i=0 ; i < (int)(sizeof(e1m1room)/sizeof(e1m1room[0])) ; i++)
+	if (sec - sectors == e1m1room[i])
+	    return true;
+    return false;
+}
+
+//
+// G_BuildSpawnSpots
+//  Called by P_SetupLevel under the Room rules, before any body is in
+//  the level. Every spot faces the middle of all spots (to 45 degrees,
+//  as map things do). The order is shuffled from spawnseed, so the same
+//  seed always gives the same spots in the same order.
+//
+void G_BuildSpawnSpots (int episode, int map)
+{
+    mobj_t		body;
+    mapthing_t*		spot;
+    mapthing_t		swap;
+    fixed_t		minx, miny, maxx, maxy, x, y, cx, cy;
+    long long		sumx = 0, sumy = 0;
+    angle_t		an;
+    int			i, j, dropped = 0;
+
+    G_SpawnTestBody (&body);
+    minx = maxx = vertexes[0].x;
+    miny = maxy = vertexes[0].y;
+    for (i=1 ; i<numvertexes ; i++)
+    {
+	if (vertexes[i].x < minx) minx = vertexes[i].x;
+	if (vertexes[i].x > maxx) maxx = vertexes[i].x;
+	if (vertexes[i].y < miny) miny = vertexes[i].y;
+	if (vertexes[i].y > maxy) maxy = vertexes[i].y;
+    }
+
+    // The same grid as C02's -headless_spawngrid: points start half a
+    // step in from the map's lowest corner.
+    numspawnspots = 0;
+    for (x = minx + (SPAWNSPACING << FRACBITS)/2 ; x < maxx
+	     ; x += SPAWNSPACING << FRACBITS)
+	for (y = miny + (SPAWNSPACING << FRACBITS)/2 ; y < maxy
+		 ; y += SPAWNSPACING << FRACBITS)
+	{
+	    if (!G_InSpawnArea (episode, map, R_PointInSubsector (x, y)->sector)
+		|| !G_SpotFits (&body, x, y))
+		continue;
+	    if (numspawnspots == MAXSPAWNSPOTS)
+	    {
+		dropped++;
+		continue;
+	    }
+	    spot = &spawnspots[numspawnspots++];
+	    memset (spot, 0, sizeof(*spot));
+	    spot->x = x >> FRACBITS;
+	    spot->y = y >> FRACBITS;
+	    sumx += spot->x;
+	    sumy += spot->y;
+	}
+
+    if (numspawnspots > 0)
+    {
+	cx = (fixed_t)(sumx / numspawnspots) << FRACBITS;
+	cy = (fixed_t)(sumy / numspawnspots) << FRACBITS;
+	for (i=0 ; i<numspawnspots ; i++)
+	{
+	    spot = &spawnspots[i];
+	    an = R_PointToAngle2 (spot->x << FRACBITS, spot->y << FRACBITS,
+				  cx, cy);
+	    spot->angle = ((an + ANG45/2) >> 29) * 45;	// nearest 45
+	}
+    }
+
+    // Fisher-Yates shuffle
+    spawnrand = spawnseed;
+    for (i=numspawnspots-1 ; i>0 ; i--)
+    {
+	j = G_SpawnRandom () % (i+1);
+	swap = spawnspots[i];
+	spawnspots[i] = spawnspots[j];
+	spawnspots[j] = swap;
+    }
+
+    if (spawnlimit > 0 && spawnlimit < numspawnspots)
+	numspawnspots = spawnlimit;
+
+    printf ("G_BuildSpawnSpots: %d spots (spacing %d, seed %u, dropped %d)\n",
+	    numspawnspots, SPAWNSPACING, spawnseed, dropped);
+}
+
+int G_SpawnSpotCount (void)
+{
+    return numspawnspots;
+}
+
+mapthing_t* G_SpawnSpot (int n)
+{
+    return (n >= 0 && n < numspawnspots) ? &spawnspots[n] : NULL;
+}
+
+// Test hook: use these spots instead (C06's scenario Q uses the five
+// deathmatch starts, to fill every spot with few players).
+void G_SetSpawnSpots (mapthing_t* spots, int count)
+{
+    if (count > MAXSPAWNSPOTS)
+	count = MAXSPAWNSPOTS;
+    memcpy (spawnspots, spots, count * sizeof(*spots));
+    numspawnspots = count;
+}
+
+//
+// G_RoomSpawn (task C07)
+//  A player's first body of the level under the Room rules: the first
+//  spot of the table where no other body stands. Before the match the
+//  Room checks that the table has a spot for every player (its
+//  can_spawn_all), so having none left here is a bug, never a reason
+//  to put two players on one spot.
+//
+static void G_RoomSpawn (int playernum)
+{
+    mobj_t	body;
+    int		i;
+
+    G_SpawnTestBody (&body);
+    for (i=0 ; i<numspawnspots ; i++)
+	if (P_CheckPosition (&body, spawnspots[i].x << FRACBITS,
+			     spawnspots[i].y << FRACBITS))
+	{
+	    P_SpawnPlayerAt (playernum, &spawnspots[i]);
+	    return;
+	}
+    I_Error ("G_RoomSpawn: no free spawn spot for player %i (%i spots)",
+	     playernum, numspawnspots);
+}
+
+
+//
+// G_DeathMatchSpawnPlayer
+// Spawns a player at one of the random death match spots
+// called at level load and each death
+//
+void G_DeathMatchSpawnPlayer (int playernum)
+{
+    int             i,j;
+    int				selections;
+
+    // C07: the Room rules use their own spot table
+    if (fixedlevel)
+    {
+	G_RoomSpawn (playernum);
+	return;
+    }
+
+    selections = deathmatch_p - deathmatchstarts;
     if (selections < 4) 
 	I_Error ("Only %i deathmatch spots, 4 required", selections); 
  
@@ -953,12 +1246,288 @@ void G_DeathMatchSpawnPlayer (int playernum)
 } 
 
 //
+// Snapshot and combat event export (task C08)
+//  Under the Room rules the engine turns its state into the public DTOs
+//  of 03_protocol_v1.md: a 40-byte record per player for SNAPSHOT, and
+//  a COMBAT_EVENT for each hit, kill and respawn. The Room (B04b) sends
+//  them; this code only fills them. Rules agreed in the PR #10 review:
+//  - a fatal shot is one KILL, not HIT plus KILL;
+//  - damage with no attacker player (the environment) sends no HIT or
+//    KILL: it is only counted (B's choice in PR #30, 2026-12-17; the
+//    public codec allows attacker 65535 only on RESPAWN). Its health
+//    and death still show in SNAPSHOT, and the respawn sends RESPAWN;
+//  - kills counts other players killed (suicides and environment
+//    deaths neither add nor subtract);
+//  - pose and weapon_pose come from fixed tables, never raw state
+//    numbers; a state outside the tables is counted.
+//
+
+// The events wait in a ring until the Room takes them. When it is full
+// the oldest event is overwritten and counted as dropped.
+#define COMBATQUESIZE	256
+
+static dnet_combat_event_t	combatque[COMBATQUESIZE];
+static int			combathead;	// oldest event
+static int			combatcount;
+static uint32_t			combatnextid = 1;
+unsigned			combatdropped;
+unsigned			combatnoattacker;	// damage sent as no event
+unsigned			poseunknown;	// states outside the pose table
+unsigned			weaponunknown;	// ... the weapon_pose table
+
+static void G_QueueCombat (uint16_t kind, int attacker, int victim,
+			   int damage)
+{
+    dnet_combat_event_t*	ev;
+    player_t*			p = &players[victim];
+
+    if (combatcount == COMBATQUESIZE)
+    {
+	combathead = (combathead + 1) % COMBATQUESIZE;	// drop the oldest
+	combatcount--;
+	combatdropped++;
+    }
+    ev = &combatque[(combathead + combatcount) % COMBATQUESIZE];
+    combatcount++;
+
+    memset (ev, 0, sizeof(*ev));
+    ev->event_id = combatnextid++;
+    ev->server_tick = (uint32_t)gametic;
+    ev->attacker = (uint16_t)attacker;
+    ev->victim = (uint16_t)victim;
+    ev->victim_life_id = (uint32_t)p->lifeid;
+    ev->damage = (uint16_t)damage;
+    ev->health_after = (uint16_t)(p->health < 0 ? 0
+				  : p->health > 100 ? 100 : p->health);
+    ev->kind = kind;
+}
+
+//
+// G_RoomDamageEvent
+//  Called by P_DamageMobj under the Room rules after a player's body lost
+//  health. lost is the health it really lost (so a telefrag's 10000 is
+//  the 100 it had). The fatal hit is a KILL; victim_life_id is the life
+//  that ended (lifeid grows only when the player respawns). Damage with
+//  no attacker player is only counted: no event, no event_id used.
+//
+void G_RoomDamageEvent (mobj_t* source, mobj_t* target, int lost)
+{
+    if (!fixedlevel || !target->player || lost <= 0)
+	return;
+    if (!source || !source->player)
+    {
+	combatnoattacker++;
+	return;
+    }
+    G_QueueCombat (target->health <= 0 ? DNET_COMBAT_KILL : DNET_COMBAT_HIT,
+		   (int)(source->player - players),
+		   (int)(target->player - players), lost);
+}
+
+int G_TakeCombatEvents (dnet_combat_event_t* out, int max)
+{
+    int		n = 0;
+
+    while (n < max && combatcount > 0)
+    {
+	out[n++] = combatque[combathead];
+	combathead = (combathead + 1) % COMBATQUESIZE;
+	combatcount--;
+    }
+    return n;
+}
+
+//
+// G_SnapshotDue
+//  10 full snapshots in every 35 tics: on the tics where tic*10/35
+//  moves on, 3 or 4 tics apart (01: world 35 Hz, snapshot 10 Hz).
+//
+boolean G_SnapshotDue (int tic)
+{
+    return tic > 0 && (tic * 2) / 7 != ((tic - 1) * 2) / 7;
+}
+
+// The body's pose (03 "pose_frame" table). PAIN shows as standing.
+static void G_PlayerPose (mobj_t* mo, boolean alive, uint16_t* pose,
+			  uint16_t* frame)
+{
+    statenum_t	st = mo->state ? (statenum_t)(mo->state - states) : S_NULL;
+
+    if (st == S_PLAY || st == S_PLAY_PAIN || st == S_PLAY_PAIN2)
+	*pose = DNET_POSE_STAND, *frame = 0;
+    else if (st >= S_PLAY_RUN1 && st <= S_PLAY_RUN4)
+	*pose = DNET_POSE_MOVE, *frame = st - S_PLAY_RUN1;
+    else if (st >= S_PLAY_ATK1 && st <= S_PLAY_ATK2)
+	*pose = DNET_POSE_FIRE, *frame = st - S_PLAY_ATK1;
+    else if (st >= S_PLAY_DIE1 && st <= S_PLAY_DIE7)
+	*pose = DNET_POSE_DEAD, *frame = st - S_PLAY_DIE1;
+    else if ((st >= S_PLAY_XDIE1 && st <= S_PLAY_XDIE9) || st == S_GIBS)
+	*pose = DNET_POSE_DEAD, *frame = DNET_POSE_DEAD_FRAME_MAX;
+    else
+    {
+	poseunknown++;
+	if (alive)
+	    *pose = DNET_POSE_STAND, *frame = 0;
+	else
+	    *pose = DNET_POSE_DEAD, *frame = DNET_POSE_DEAD_FRAME_MAX;
+    }
+}
+
+// The pistol's pose (PR #10, revised 2026-12-13): S_PISTOL1 looks like
+// ready and fires nothing, S_PISTOL2 is the shot.
+static uint16_t G_WeaponPose (player_t* p, boolean alive)
+{
+    statenum_t	st;
+
+    if (!alive)
+	return DNET_WEAPON_HIDDEN;
+    st = p->psprites[ps_weapon].state
+	? (statenum_t)(p->psprites[ps_weapon].state - states) : S_NULL;
+    switch (st)
+    {
+      case S_PISTOL:
+      case S_PISTOLUP:
+      case S_PISTOL1:
+	return DNET_WEAPON_IDLE;
+      case S_PISTOL2:
+	return DNET_WEAPON_FIRE;
+      case S_PISTOL3:
+      case S_PISTOL4:
+	return DNET_WEAPON_RECOVER;
+      case S_PISTOLDOWN:
+	return DNET_WEAPON_HIDDEN;
+      default:
+	weaponunknown++;
+	return DNET_WEAPON_IDLE;
+    }
+}
+
+//
+// G_BuildPlayerRecord
+//  One player's 40-byte SNAPSHOT record, except last_processed_seq,
+//  which the Room knows. A player with no body yet is waiting_spawn; a
+//  dead one waiting for a free spot is just dead (its corpse is seen).
+//
+void G_BuildPlayerRecord (int playernum, dnet_player_record_t* r)
+{
+    player_t*	p = &players[playernum];
+    mobj_t*	mo = p->mo;
+    boolean	alive;
+    int		j, kills = 0;
+
+    memset (r, 0, sizeof(*r));
+    r->player_id = (uint16_t)playernum;
+    r->life_id = (uint32_t)p->lifeid;
+    r->ammo = DNET_AMMO_UNLIMITED;
+    for (j=0 ; j<MAXPLAYERS ; j++)
+	if (j != playernum)
+	    kills += p->frags[j];
+    r->kills = (uint16_t)(kills < 0 ? 0 : kills > 65535 ? 65535 : kills);
+
+    if (!mo || mo->player != p)
+    {
+	r->flags = DNET_PLAYER_WAITING_SPAWN;
+	r->pose = DNET_POSE_DEAD;
+	r->pose_frame = DNET_POSE_DEAD_FRAME_MAX;
+	r->weapon_pose = DNET_WEAPON_HIDDEN;
+	return;
+    }
+
+    alive = p->playerstate == PST_LIVE && mo->health > 0;
+    r->flags = alive ? DNET_PLAYER_ALIVE : 0;
+    r->x = mo->x;
+    r->y = mo->y;
+    r->z = mo->z;
+    r->angle = (uint32_t)mo->angle;
+    r->health = (uint16_t)(p->health < 0 ? 0 : p->health > 100 ? 100
+			   : p->health);
+    G_PlayerPose (mo, alive, &r->pose, &r->pose_frame);
+    r->weapon_pose = G_WeaponPose (p, alive);
+}
+
+//
+// G_BuildPlayerSnapshot
+//  The Room's shared SNAPSHOT: the players listed (the Room's PLAYING
+//  slots), in player order, with the sequence each one's tics used last.
+//  self_id 65535 and self_last_processed_seq 0 mark a template: the
+//  Worker fills them for each client (03).
+//
+void G_BuildPlayerSnapshot (dnet_snapshot_t* s, uint32_t server_tick,
+			    uint16_t phase, const uint8_t* listed,
+			    const uint32_t* processed_seq)
+{
+    int		i;
+
+    memset (s, 0, sizeof(*s));
+    s->server_tick = server_tick;
+    s->phase = phase;
+    s->self_id = 65535;
+    for (i=0 ; i<MAXPLAYERS && i<(int)DNET_MAX_PLAYERS ; i++)
+    {
+	if (!listed[i])
+	    continue;
+	G_BuildPlayerRecord (i, &s->players[s->player_count]);
+	s->players[s->player_count].last_processed_seq = processed_seq[i];
+	s->player_count++;
+    }
+}
+
+//
 // G_DoReborn 
 // 
+//
+// G_RoomReborn (task C06)
+//  Under the Room rules (fixedlevel) a dead player respawns at a free
+//  spawn spot, without reloading the level (the !netgame path
+//  below) and never on top of another body (01: wait when no spot is
+//  safe; the deathmatch path below would force one after 20 tries).
+//  Every spot is tried once, beginning at a random one. With none
+//  free the player stays dead and P_DeathThink asks again next tic.
+//  A respawn starts a new life: lifeid is the snapshot's life_id.
+//  C07: the spots are the spawn spot table, not the deathmatch starts,
+//  and the random first spot comes from the table's own generator.
+//
+static void G_RoomReborn (int playernum)
+{
+    player_t*		p = &players[playernum];
+    int			first;
+    int			j;
+    mapthing_t*		spot;
+
+    if (p->mo && numspawnspots > 0)
+    {
+	first = G_SpawnRandom () % numspawnspots;
+	for (j=0 ; j<numspawnspots ; j++)
+	{
+	    spot = &spawnspots[(first + j) % numspawnspots];
+	    // G_CheckSpot tests the dead body at the spot, and on success
+	    // queues that body as a corpse (at most BODYQUESIZE stay)
+	    if (G_CheckSpot (playernum, spot))
+	    {
+		p->mo->player = NULL;	// the old body is just a corpse now
+		P_SpawnPlayerAt (playernum, spot);	// G_PlayerReborn: 100 hp
+		p->lifeid++;
+		// C08: the new life, for the whole room
+		G_QueueCombat (DNET_COMBAT_RESPAWN, DNET_NO_ATTACKER,
+			       playernum, 0);
+		return;
+	    }
+	}
+    }
+    p->playerstate = PST_DEAD;	// no free start yet: wait
+}
+
 void G_DoReborn (int playernum) 
 { 
     int                             i; 
 	 
+    // C06: the Room rules respawn in place of both paths below
+    if (fixedlevel)
+    {
+	G_RoomReborn (playernum);
+	return;
+    }
+
     if (!netgame)
     {
 	// reload the level from scratch

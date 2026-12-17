@@ -257,6 +257,13 @@ extern mobj_t**		blocklinks;	// for thing chains
 // decides once per level; P_SpawnMapThing reads it).
 extern boolean		fixedlevel;
 
+// C06: under the Room rules (fixedlevel) a dead player respawns by
+// itself this many tics after dying (01: 3 seconds).
+#define ROOM_RESPAWN_TICS	(3*TICRATE)
+
+// C08: P_DamageMobj reports a player's lost health as a COMBAT_EVENT.
+void G_RoomDamageEvent (mobj_t* source, mobj_t* target, int lost);
+
 
 
 //
