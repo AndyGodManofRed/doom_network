@@ -20,6 +20,9 @@
  * that no simulation checked: the players may stand inside walls or each
  * other. The scripts say what a client must cope with, not what the real
  * Room will send.
+ *
+ * d04-early: COMBAT_EVENT frames for the client's NEXT life arrive a
+ * second before the snapshot that shows that life (the review of PR #28).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -47,7 +50,7 @@ enum {
     SC_LOBBY, SC_COUNTDOWN, SC_COUNTDOWN_CANCEL, SC_NO_READY_ACK,
     /* D04: keep these last, see IS_D04 */
     SC_D04_CROWD, SC_D04_CHURN, SC_D04_LIFE, SC_D04_SELFWAIT,
-    SC_D04_COMBAT, SC_D04_FLOOD
+    SC_D04_COMBAT, SC_D04_FLOOD, SC_D04_EARLY
 };
 #define IS_D04 (scenario >= SC_D04_CROWD)
 static const char *sc_names[] = {
@@ -57,7 +60,7 @@ static const char *sc_names[] = {
     "error-then-recover",
     "lobby", "countdown", "countdown-cancel", "no-ready-ack",
     "d04-crowd", "d04-churn", "d04-life", "d04-selfwait", "d04-combat",
-    "d04-flood"
+    "d04-flood", "d04-early"
 };
 #define SC_COUNT ((int)(sizeof sc_names / sizeof sc_names[0]))
 
@@ -282,6 +285,28 @@ static void d04_events_at(int k)
             d04_event(DNET_COMBAT_HIT, 1, 0, 1, 1, 99);
         printf("stub: %d COMBAT_EVENT in one burst\n", D04_FLOOD_EVENTS);
     }
+    if (scenario == SC_D04_EARLY) {
+        /* The client is index 0. Its snapshots (below) show life 1 dead
+         * from k = 20, life 2 from k = 40, life 4 from k = 53 and life 6
+         * from k = 73: every event here but the first and the one at
+         * k = 42 names a life the client has not been shown yet. */
+        switch (k) {
+        case 20: d04_event(DNET_COMBAT_KILL, 1, 0, 1, 10, 0); break;
+        case 30: /* life 2 is hit twice while the screen shows the corpse */
+            d04_event(DNET_COMBAT_RESPAWN, 0, 0, 2, 0, 100);
+            d04_event(DNET_COMBAT_HIT, 1, 0, 2, 30, 70);
+            d04_event(DNET_COMBAT_HIT, 1, 0, 2, 25, 45);
+            break;
+        case 42: d04_event(DNET_COMBAT_HIT, 1, 0, 1, 50, 50); break; /* old life */
+        case 50: /* life 3 is never shown; life 4 is */
+            d04_event(DNET_COMBAT_HIT, 1, 0, 3, 40, 60);
+            d04_event(DNET_COMBAT_HIT, 1, 0, 4, 7, 93);
+            d04_event(DNET_COMBAT_HIT, 1, 0, 3, 5, 55);
+            break;
+        case 70: d04_event(DNET_COMBAT_HIT, 1, 0, 5, 33, 67); break; /* never shown */
+        }
+        return;
+    }
     if (scenario != SC_D04_COMBAT)
         return;
     switch (k) {
@@ -369,6 +394,16 @@ static int send_snapshot_d04(int k)
                 else if (k >= 30) r->life_id = 2;
             } else if (i == 2 && k >= 34) {
                 d04_dead(r, k - 34, 0);
+            }
+            break;
+
+        case SC_D04_EARLY:
+            r = d04_add(s, i);
+            if (i == 0) {
+                if (k >= 20 && k < 40) d04_dead(r, k - 20, 0);
+                else if (k >= 40 && k < 53) { r->life_id = 2; r->health = 45; r->x += 64 * 65536; }
+                else if (k >= 53 && k < 73) { r->life_id = 4; r->health = 93; }
+                else if (k >= 73) r->life_id = 6;
             }
             break;
 

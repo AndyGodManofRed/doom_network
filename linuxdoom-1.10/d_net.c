@@ -715,9 +715,50 @@ static struct
     int		ammounlimited;
     int		ammoclamped;
     int		hudmsgs;
+    int		deferred;		// own hits kept for a life not shown yet
+    int		deferapplied;		// their damage, added when it came
+    int		deferdropped;		// their damage, for a life never shown
 } client_d04;
 
+// D04: damage to a life of ours that no snapshot has shown yet. Adding
+// it at once would flash the screen of the previous life, and the reset
+// for the new life would then wipe it. One life is kept, the newest.
+static struct
+{
+    boolean	valid;
+    unsigned	life;
+    int		damage;
+} client_pending;
+
 static boolean D_ClientCamera (int id);
+
+
+//
+// D_ClientPendingDamage
+// Called when a snapshot has just set our own life_id, after any reset
+// for a new life: now the kept damage is either due or will never be.
+//
+static void D_ClientPendingDamage (int id)
+{
+    player_t*	p = &players[id];
+
+    if (!client_pending.valid || client_pending.life > client_life[id])
+	return;
+
+    if (client_pending.life == client_life[id])
+    {
+	client_d04.deferapplied += client_pending.damage;
+	client_d04.damagetaken += client_pending.damage;
+	p->damagecount += client_pending.damage;
+	if (p->damagecount > 100)
+	    p->damagecount = 100;	// same cap as P_DamageMobj
+	if (p->damagecount > client_d04.damagepeak)
+	    client_d04.damagepeak = p->damagecount;
+    }
+    else
+	client_d04.deferdropped += client_pending.damage;
+    client_pending.valid = false;
+}
 
 #define CLIENT_END_TICLIMIT	0
 #define CLIENT_END_SIGNAL	1
@@ -1044,6 +1085,8 @@ D_ClientApplyPlayer
     client_life[id] = rec->life_id;
     client_lifeknown[id] = true;
     client_lifealive[id] = alive;
+    if (id == (client_selfid >= 0 ? client_selfid : consoleplayer))
+	D_ClientPendingDamage (id);
 
     // Unlink with the OLD coordinates, move, then link again so the
     // sector thing list and the blockmap always match the position.
@@ -1452,7 +1495,8 @@ static void D_ClientFinish (int reason)
 		    " respawns=%d stale=%d bad=%d self_kills=%d"
 		    " damage_taken=%d damage_peak=%d damagecount=%d ammo=%d"
 		    " ammo_unlimited=%d ammo_clamped=%d hud_msgs=%d"
-		    " netgame_seen=%d color_errors=%d\n",
+		    " netgame_seen=%d color_errors=%d dmg_deferred=%d"
+		    " dmg_applied=%d dmg_discarded=%d dmg_pending=%d\n",
 		    client_d04.present, client_d04.peakpresent,
 		    client_d04.spawned, client_d04.reused, client_d04.hides,
 		    client_d04.selfmissing, client_d04.liferesets,
@@ -1471,7 +1515,10 @@ static void D_ClientFinish (int reason)
 		    client_d04.damagetaken, client_d04.damagepeak,
 		    players[consoleplayer].damagecount, client_d04.ammo,
 		    client_d04.ammounlimited, client_d04.ammoclamped,
-		    client_d04.hudmsgs, client_d04.netgameseen, colorerrors);
+		    client_d04.hudmsgs, client_d04.netgameseen, colorerrors,
+		    client_d04.deferred, client_d04.deferapplied,
+		    client_d04.deferdropped,
+		    client_pending.valid ? client_pending.damage : 0);
 	    printf ("d04 hud: %s\n", client_combatmsg);
 	}
     }
@@ -1771,6 +1818,8 @@ static void D_ClientCombatSay (const char* msg, boolean own)
 // An event names the life it happened to. When the snapshot already
 // shows a later life of that player the event is old and is dropped, so
 // a hit on the previous life cannot flash the screen of the new one.
+// A hit on a life of ours that the snapshot does not show yet waits in
+// client_pending, so it cannot flash the screen of the old life either.
 // Nothing is printed here: with a hundred players that would be a
 // steady stream into the launcher's pipe.
 //
@@ -1806,7 +1855,31 @@ static void D_ClientCombatTic (void)
 	    continue;
 	}
 
-	if (ev.kind != I_NETCOMBAT_RESPAWN && ev.victim == self)
+	if (ev.kind != I_NETCOMBAT_RESPAWN && ev.victim == self
+	    && (!client_lifeknown[self]
+		|| ev.victim_life_id > client_life[self]))
+	{
+	    // A life the snapshot has not shown yet: see client_pending.
+	    client_d04.deferred++;
+	    if (!client_pending.valid
+		|| ev.victim_life_id > client_pending.life)
+	    {
+		if (client_pending.valid)
+		    client_d04.deferdropped += client_pending.damage;
+		client_pending.valid = true;
+		client_pending.life = ev.victim_life_id;
+		client_pending.damage = 0;
+	    }
+	    if (ev.victim_life_id == client_pending.life)
+	    {
+		client_pending.damage += ev.damage;
+		if (client_pending.damage > 100)
+		    client_pending.damage = 100;
+	    }
+	    else
+		client_d04.deferdropped += ev.damage;
+	}
+	else if (ev.kind != I_NETCOMBAT_RESPAWN && ev.victim == self)
 	{
 	    client_d04.damagetaken += ev.damage;
 	    p->damagecount += ev.damage;

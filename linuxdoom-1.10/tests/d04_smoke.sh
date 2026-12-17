@@ -17,7 +17,8 @@
 #      a player who comes back as a new life
 #   5. own death and waiting_spawn: the view stays where it was
 #   6. camera on the slot of WELCOME, also 4 and above
-#   7. COMBAT_EVENT: hit, kill, respawn, events for an old life, ammo
+#   7. COMBAT_EVENT: hit, kill, respawn, events for an old life, ammo;
+#      hits on our next life that arrive before its snapshot
 #   8. a burst of 3000 events: oldest dropped, session goes on
 #   9. netgame stays 0 and the old P2P driver is never used, in every run
 #  10. the same scenes under -fsanitize=thread, with the red flash and
@@ -238,6 +239,29 @@ check "a finite ammo count is shown as it is: ammo=$(field ammo "$S4")" \
 check "the lobby text was replaced by the match start line, combat lines came after it" \
     [ "$(grep -a '^d03 room:' "$OUT/combat.log")" = "d03 room: MATCH START - 3 PLAYERS" ]
 
+# Hits on our next life that arrive a second before the snapshot showing
+# that life (review of PR #28). The stand-in sends, for us: life 1 killed
+# (10); life 2 hit 30 + 25 while the snapshot still shows the corpse;
+# a late hit of 50 on life 1; hits on life 3 (40), 4 (7), 3 (5) before a
+# snapshot of life 4; a hit of 33 on life 5 before a snapshot of life 6.
+# Stopped while the corpse is still shown (3.0 to 4.0 s after the start):
+run early_mid d04-early "--players 3" -fakesnap_tics 100
+L0=$(pline early_mid 0)
+check "stopped on the corpse of life 1 with two hits on life 2 received: $L0" \
+    [ "$rc" -eq 0 -a "$(field life_id "$L0")" = 1 -a "$(field health "$L0")" = 0 -a "$(field dmg_deferred "$S4")" = 2 ]
+check "the corpse's screen did not flash: damagecount=$(field damagecount "$S4"), peak $(field damage_peak "$S4") is the death itself, $(field dmg_pending "$S4") kept for life 2" \
+    [ "$(field damagecount "$S4")" = 0 -a "$(field damage_peak "$S4")" = 10 -a "$(field dmg_pending "$S4")" = 55 -a "$(field dmg_applied "$S4")" = 0 ]
+run early d04-early "--players 3" -fakesnap_tics 300
+check "clean run" sound
+check "life 2 came: the whole 55 was added after the reset (peak $(field damage_peak "$S4")); life 4 got its 7: $(field dmg_applied "$S4") added in all" \
+    [ "$(field damage_peak "$S4")" = 55 -a "$(field dmg_applied "$S4")" = 62 -a "$(field dmg_deferred "$S4")" = 6 ]
+check "damage for lives 3 and 5, which were never shown, was thrown away ($(field dmg_discarded "$S4")), nothing left waiting ($(field dmg_pending "$S4"))" \
+    [ "$(field dmg_discarded "$S4")" = 78 -a "$(field dmg_pending "$S4")" = 0 ]
+check "the late hit of 50 on life 1 was dropped as old ($(field stale "$S4")): damage taken is 10 + 55 + 7 = $(field damage_taken "$S4")" \
+    [ "$(field stale "$S4")" = 1 -a "$(field damage_taken "$S4")" = 72 ]
+check "ends as life 6, health 100, flash over: $(pline early 0)" \
+    [ "$(field life_id "$(pline early 0)")" = 6 -a "$(field health "$(pline early 0)")" = 100 -a "$(field damagecount "$S4")" = 0 ]
+
 echo "== 8. a burst of 3000 events"
 run flood d04-flood "--players 2" -fakesnap_tics 300
 check "the session went on to its tic limit: exit code 0, reason=$(field reason "$S2")" sound
@@ -285,6 +309,9 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
         [ "$rc" -eq 0 -a "$(field events "$S4")" = 10 -a "$(field stale "$S4")" = 3 ]
     check "tsan combat: with the red flash (damage taken $(field damage_taken "$S4"), peak $(field damage_peak "$S4"))" \
         [ "$(field damage_taken "$S4")" = 100 -a "$(field damage_peak "$S4")" -ge 15 ]
+    run tsan_early d04-early "--players 3" -fakesnap_tics 300
+    check "tsan early hits: clean run, $(field dmg_applied "$S4") added when the life came, $(field dmg_discarded "$S4") never due" \
+        [ "$rc" -eq 0 -a "$(field dmg_applied "$S4")" = 62 -a "$(field dmg_discarded "$S4")" = 78 -a "$(field damage_peak "$S4")" = 55 ]
     run tsan_flood d04-flood "--players 2" -fakesnap_tics 300
     check "tsan burst: clean run, $(field ev_dropped "$S4") dropped, session went on, red flash peak $(field damage_peak "$S4")" \
         [ "$rc" -eq 0 -a "$(field reason "$S2")" = ticlimit -a "$(field ev_dropped "$S4")" -gt 0 -a "$(field damage_peak "$S4")" -gt 0 ]
@@ -297,7 +324,7 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     unset CLIENT
     n=$(cat "$OUT"/tsan_*.log | grep -ac 'WARNING: ThreadSanitizer')
     z=$(cat "$OUT"/tsan_*.log | grep -ac 'Z_ChangeTag')
-    check "no ThreadSanitizer report and no Z_ChangeTag error in 7 runs ($n and $z found)" [ "$n" -eq 0 -a "$z" -eq 0 ]
+    check "no ThreadSanitizer report and no Z_ChangeTag error in 8 runs ($n and $z found)" [ "$n" -eq 0 -a "$z" -eq 0 ]
 else
     fail "ThreadSanitizer build failed (see $OUT/tsan_build.log)"
 fi
