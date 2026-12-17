@@ -27,9 +27,11 @@ static const char rcsid[] = "$Id: d_net.c,v 1.3 1997/02/03 22:01:47 b1 Exp $";
 
 
 #include "m_menu.h"
+#include "w_wad.h"
 #include "i_system.h"
 #include "i_video.h"
 #include "i_net.h"
+#include "n_log.h"	// D07: the shared logger of libdnet.a
 #include "g_game.h"
 #include "doomdef.h"
 #include "doomstat.h"
@@ -790,6 +792,179 @@ static long long D_ClientNowUs (void)
     return ts.tv_sec*1000000LL + ts.tv_nsec/1000;
 }
 
+// D07: records for the shared logger (see i_net.h). Main thread only.
+// The logger copies a record and queues it; its own thread writes the
+// file, so nothing here waits for a disk. Called once a second and at
+// the start and end, never per INPUT or SNAPSHOT, and never while a
+// lock of i_netq.h is held: I_NetClientGetStats and the other I_Net*
+// calls have returned (and unlocked) before anything is emitted.
+static struct
+{
+    boolean	open;
+    long long	next;		// us: when the next one-second record is due
+    long long	last;		// us: start of the running window
+    // values at the start of the window
+    int		applied;
+    unsigned	inputs;
+    int		frames;
+    int		rejected;
+    int		lifeskips;
+    int		stale;
+    int		bad;
+    int		linkerrors;
+    int		unknown;
+    // newest server_tick applied
+    boolean	havetick;
+    unsigned	tick;
+} client_d07;
+
+static void
+D_ClientLog
+( n_log_level_t		level,
+  const char*		component,
+  const char*		event,
+  const char*		reason,
+  int			code,		// < 0: none
+  const n_log_counter_t* counters,
+  int			count )
+{
+    n_log_event_t	e;
+
+    if (!client_d07.open)
+	return;
+    memset (&e, 0, sizeof(e));
+    e.level = level;
+    e.component = component;
+    e.event = event;
+    e.reason = reason;
+    if (client_selfid >= 0)
+    {
+	e.present |= N_LOG_HAS_PLAYER_ID | N_LOG_HAS_SESSION_ID;
+	e.player_id = client_selfid;
+	e.session_id = client_session;
+    }
+    if (client_d07.havetick)
+    {
+	e.present |= N_LOG_HAS_SERVER_TICK;
+	e.server_tick = client_d07.tick;
+    }
+    if (code >= 0)
+    {
+	e.present |= N_LOG_HAS_CODE;
+	e.code = code;
+    }
+    e.counters = counters;
+    e.counter_count = count;
+    n_log_emit (I_NetLogHandle (), &e);
+}
+
+//
+// D_ClientLogSecond
+// At most once a second: what the last window did. Counters named
+// *_peak, *_dropped and present are totals or current values; the others
+// are for this window (window_ms long).
+//
+static void D_ClientLogSecond (void)
+{
+    i_netstats_t	ns;
+    n_log_stats_t	ls;
+    n_log_counter_t	c[8];
+    long long		now;
+    long long		window;
+    int			limit;
+    int			framepeak;
+    int			dropped;
+    int			frames;
+
+    if (!client_d07.open)
+	return;
+    now = D_ClientNowUs ();
+    if (now < client_d07.next)
+	return;
+    window = now - client_d07.last;
+    if (window <= 0)
+	window = 1;
+
+    I_NetClientGetStats (&ns);	// takes and releases the queue lock
+    memset (&ls, 0, sizeof(ls));
+    n_log_get_stats (I_NetLogHandle (), &ls);
+
+    c[0].name = "window_ms";
+    c[0].value = window/1000;
+    c[1].name = "snapshots_applied";
+    c[1].value = client_stats.applied - client_d07.applied;
+    c[2].name = "inputs_queued";
+    c[2].value = client_inputseq - client_d07.inputs;
+    c[3].name = "input_queue_peak";
+    c[3].value = ns.in_highwater;
+    c[4].name = "event_queue_peak";
+    c[4].value = ns.ev_highwater;
+    c[5].name = "combat_queue_peak";
+    c[5].value = ns.cb_highwater;
+    c[6].name = "combat_dropped";
+    c[6].value = ns.cb_dropped;
+    c[7].name = "log_dropped";
+    c[7].value = ls.dropped[N_LOG_DEBUG] + ls.dropped[N_LOG_INFO]
+	       + ls.dropped[N_LOG_WARN] + ls.dropped[N_LOG_ERROR];
+    D_ClientLog (N_LOG_INFO, "network", "client_stats", NULL, -1, c, 8);
+
+    R_VisSpriteStats (&limit, &framepeak, &dropped);
+    frames = client_d05.frames - client_d07.frames;
+    c[0].name = "window_ms";
+    c[0].value = window/1000;
+    c[1].name = "frames";
+    c[1].value = frames;
+    c[2].name = "fps_x100";
+    c[2].value = frames*100000000LL/window;
+    c[3].name = "players_present";
+    c[3].value = client_d04.present;
+    c[4].name = "players_linked_peak";
+    c[4].value = client_d05.linkedpeak;
+    c[5].name = "sprites_last";
+    c[5].value = client_d05.spritelast;
+    c[6].name = "sprites_peak";
+    c[6].value = client_d05.spritepeak;
+    c[7].name = "sprites_dropped";
+    c[7].value = dropped;
+    D_ClientLog (N_LOG_INFO, "render", "render_stats", NULL, -1, c, 8);
+
+    // One WARN for the whole window, and only when something happened.
+    if (client_stats.rejected != client_d07.rejected
+	|| client_d04.lifeskips != client_d07.lifeskips
+	|| client_d04.stale != client_d07.stale
+	|| client_d04.bad != client_d07.bad
+	|| client_stats.linkerrors != client_d07.linkerrors
+	|| client_stats.unknownplayers != client_d07.unknown)
+    {
+	c[1].name = "snapshots_rejected";
+	c[1].value = client_stats.rejected - client_d07.rejected;
+	c[2].name = "life_id_skips";
+	c[2].value = client_d04.lifeskips - client_d07.lifeskips;
+	c[3].name = "stale_life_events";
+	c[3].value = client_d04.stale - client_d07.stale;
+	c[4].name = "bad_events";
+	c[4].value = client_d04.bad - client_d07.bad;
+	c[5].name = "link_errors";
+	c[5].value = client_stats.linkerrors - client_d07.linkerrors;
+	c[6].name = "unknown_players";
+	c[6].value = client_stats.unknownplayers - client_d07.unknown;
+	D_ClientLog (N_LOG_WARN, "client", "client_anomalies", NULL, -1,
+		     c, 7);
+    }
+
+    client_d07.last = now;
+    client_d07.next = now + 1000000;
+    client_d07.applied = client_stats.applied;
+    client_d07.inputs = client_inputseq;
+    client_d07.frames = client_d05.frames;
+    client_d07.rejected = client_stats.rejected;
+    client_d07.lifeskips = client_d04.lifeskips;
+    client_d07.stale = client_d04.stale;
+    client_d07.bad = client_d04.bad;
+    client_d07.linkerrors = client_stats.linkerrors;
+    client_d07.unknown = client_stats.unknownplayers;
+}
+
 #define CLIENT_END_TICLIMIT	0
 #define CLIENT_END_SIGNAL	1
 #define CLIENT_END_LINKDOWN	2
@@ -802,11 +977,12 @@ static long long D_ClientNowUs (void)
 #define CLIENT_END_SENDQ	8
 #define CLIENT_END_SHUTDOWN	9	// the server is stopping: not a failure
 #define CLIENT_END_SERVERERR	10
+#define CLIENT_END_QUIT		11	// Quit Game in the menu
 static const char*	client_endnames[] =
 {
     "ticlimit", "signal", "link_down", "event_overflow",
     "connect_failed", "handshake_failed", "wad_mismatch", "proto_error",
-    "sendq_full", "server_shutdown", "server_error"
+    "sendq_full", "server_shutdown", "server_error", "quit"
 };
 static const char*	client_tcpstates[] =
 {
@@ -819,7 +995,8 @@ static boolean D_ClientEndIsFailure (int reason)
 {
     return reason != CLIENT_END_TICLIMIT
 	&& reason != CLIENT_END_SIGNAL
-	&& reason != CLIENT_END_SHUTDOWN;
+	&& reason != CLIENT_END_SHUTDOWN
+	&& reason != CLIENT_END_QUIT;
 }
 
 // I_NETEND_* of the TCP source -> CLIENT_END_*
@@ -1205,6 +1382,9 @@ boolean D_ApplySnapshot (const d_snapshot_t* snap)
 	return false;
     }
 
+    client_d07.tick = snap->server_tick;
+    client_d07.havetick = true;
+
     memset (seen, 0, sizeof(seen));
     for (i=0 ; i<snap->player_count ; i++)
     {
@@ -1500,11 +1680,25 @@ static void D_ClientRenderSummary (void)
 // Prints the evidence line for tests/d01_fakesnap_smoke.sh and exits.
 // Plain exit like the headless loop: I_Quit would also rewrite ~/.doomrc.
 //
-static void D_ClientFinish (int reason)
+// D07: set when the summaries were printed and the logger was closed.
+// Both happen once in the life of the process, whichever way it ends.
+static boolean	client_reported;
+
+//
+// D_ClientReport
+// The end of a session, short of leaving the process: joins the network
+// thread, prints the summary lines, writes the exit summary record and
+// closes the logger. A second call does nothing.
+//
+static void D_ClientReport (int reason)
 {
     i_netstats_t	ns;
     int			i;
     int			colorerrors = 0;
+
+    if (client_reported)
+	return;
+    client_reported = true;
 
     // Stop and join the network thread before anything is torn down.
     I_NetClientStop ();
@@ -1625,12 +1819,111 @@ static void D_ClientFinish (int reason)
 	    D_ClientRenderSummary ();
 	}
     }
+    // D07: the network thread has been joined above, so the main thread
+    // is the only one left that emits. Last record, then the logger
+    // gets two seconds to write what is queued.
+    if (client_d07.open)
+    {
+	n_log_stats_t	ls;
+	n_log_counter_t	c[8];
+	int		r;
+	long long	t0;
+
+	memset (&ls, 0, sizeof(ls));
+	n_log_get_stats (I_NetLogHandle (), &ls);
+	c[0].name = "tics";
+	c[0].value = client_stats.tics;
+	c[1].name = "snapshots_applied";
+	c[1].value = client_stats.applied;
+	c[2].name = "snapshots_rejected";
+	c[2].value = client_stats.rejected;
+	c[3].name = "log_enqueued";
+	c[3].value = ls.enqueued;
+	c[4].name = "log_written";
+	c[4].value = ls.written;
+	c[5].name = "log_dropped";
+	c[5].value = ls.dropped[N_LOG_DEBUG] + ls.dropped[N_LOG_INFO]
+		   + ls.dropped[N_LOG_WARN] + ls.dropped[N_LOG_ERROR];
+	c[6].name = "log_suppressed";
+	c[6].value = ls.suppressed;
+	c[7].name = "log_queue_peak";
+	c[7].value = ls.peak_queued;
+	D_ClientLog (D_ClientEndIsFailure (reason) ? N_LOG_WARN : N_LOG_INFO,
+		     "client", "client_exit_summary", client_endnames[reason],
+		     D_ClientEndIsFailure (reason) ? 3 : 0, c, 8);
+	client_d07.open = false;
+	t0 = D_ClientNowUs ();
+	r = I_NetLogClose (&ls);		// waits two seconds at most
+	// On stdout: the logger's console is stderr, and a stderr nobody
+	// reads is one way to get here.
+	if (r == N_LOG_TIMEOUT)
+	    printf ("d07 logger: close timed out after %d ms, %lu records"
+		    " not written; the log file may be incomplete\n",
+		    I_NETLOG_CLOSE_MS, (unsigned long)ls.close_pending);
+	else if (r != N_LOG_OK)
+	    printf ("d07 logger: close failed, result %d\n", r);
+	printf ("d07 summary: close=%d close_ms=%lld enqueued=%llu"
+		" written=%llu"
+		" dropped=%llu suppressed=%llu queue_peak=%lu"
+		" io_failures=%llu degraded=%llu close_pending=%lu\n",
+		r, (D_ClientNowUs () - t0) / 1000,
+		(unsigned long long)ls.enqueued,
+		(unsigned long long)ls.written,
+		(unsigned long long)(ls.dropped[N_LOG_DEBUG]
+		    + ls.dropped[N_LOG_INFO] + ls.dropped[N_LOG_WARN]
+		    + ls.dropped[N_LOG_ERROR]),
+		(unsigned long long)ls.suppressed,
+		(unsigned long)ls.peak_queued,
+		(unsigned long long)ls.io_failures,
+		(unsigned long long)ls.degraded,
+		(unsigned long)ls.close_pending);
+    }
     // stdout may be a pipe (the launcher): do not leave this buffered.
     fflush (stdout);
+}
 
+static void D_ClientFinish (int reason)
+{
+    D_ClientReport (reason);
     I_ShutdownSound ();
     I_ShutdownGraphics ();
     exit (D_ClientEndIsFailure (reason) ? 3 : 0);
+}
+
+//
+// D_ClientProcessEvents
+// D_ProcessEvents of d_main.c, with one more thing looked at before each
+// event: the 'y' that answers the menu's Quit Game question. M_Responder
+// would hand it to M_QuitResponse and I_Quit, which leave the process
+// without coming back here: no exit summary, the logger not closed. (On
+// a 64-bit build they do not even get that far: M_SaveDefaults, called by
+// I_Quit, dies writing a string default through a pointer cut to 32
+// bits.) So the session ends here, the way every other ending does.
+// The config file is not written and the quit sound is not played.
+//
+extern int	messageToPrint;			// m_menu.c
+extern void	(*messageRoutine)(int response);
+void M_QuitResponse (int ch);
+
+static void D_ClientProcessEvents (void)
+{
+    event_t*	ev;
+
+    // IF STORE DEMO, DO NOT ACCEPT INPUT (as D_ProcessEvents)
+    if (gamemode == commercial && W_CheckNumForName ("map01") < 0)
+	return;
+
+    for ( ; eventtail != eventhead ;
+	  eventtail = (eventtail + 1) & (MAXEVENTS-1))
+    {
+	ev = &events[eventtail];
+	if (messageToPrint && messageRoutine == M_QuitResponse
+	    && ev->type == ev_keydown && ev->data1 == 'y')
+	    D_ClientFinish (CLIENT_END_QUIT);
+	if (M_Responder (ev))
+	    continue;               // menu ate the event
+	G_Responder (ev);
+    }
 }
 
 
@@ -2058,7 +2351,12 @@ static void D_ClientTic (void)
 	D_ClientFinish (CLIENT_END_SIGNAL);
 
     I_StartTic ();
-    D_ProcessEvents ();
+    // D07: only the connected client ends its session on Quit Game here;
+    // the fake sources keep the engine's own loop.
+    if (client_tcpsource)
+	D_ClientProcessEvents ();
+    else
+	D_ProcessEvents ();
     G_BuildTiccmd (&cmd);	// only the fake sources read it
     maketic++;
 
@@ -2181,6 +2479,8 @@ static void D_ClientRunTics (void)
 	}
     }
 
+    D_ClientLogSecond ();
+
     client_d05.lastexit = D_ClientNowUs ();
 }
 
@@ -2262,14 +2562,48 @@ static void D_ClientStartTcp (const char* host, int port)
 	    " name %s, wad %s, tic_limit=%d\n",
 	    host, port, name, wadfiles[0], client_ticlimit);
 
+    // D07: the logger first, so that the network thread finds it there.
+    // -logroot <dir> or DNET_LOG_ROOT; otherwise "artifacts" under the
+    // current directory. Without a logger the client still runs.
+    {
+	const char*	root = getenv ("DNET_LOG_ROOT");
+	n_log_counter_t	c[2];
+	int		r;
+
+	p = M_CheckParm ("-logroot");
+	if (p && p < myargc-1)
+	    root = myargv[p+1];
+	r = I_NetLogOpen (root);
+	client_d07.open = I_NetLogHandle () != NULL;
+	// Where the root came from, never the path itself: A's launcher
+	// reads this output for its ready word, and a directory may be
+	// called anything, that word included.
+	printf ("D_ClientCheckParms: logger result %d, root from %s\n",
+		r, p && p < myargc-1 ? "-logroot"
+		   : root && *root ? "DNET_LOG_ROOT" : "the default");
+	client_d07.last = D_ClientNowUs ();
+	client_d07.next = client_d07.last + 1000000;
+	c[0].name = "port";
+	c[0].value = port;
+	c[1].name = "tic_limit";
+	c[1].value = client_ticlimit;
+	D_ClientLog (N_LOG_INFO, "client", "client_start", NULL, -1, c, 2);
+    }
+
     switch (I_NetClientStartTcp (wadfiles[0], name))
     {
       case I_NETSTART_OK:
 	break;
       case I_NETSTART_RESOLVE:
+	D_ClientLog (N_LOG_ERROR, "client", "start_failed", "no_address",
+		     -1, NULL, 0);
+	I_NetLogClose (NULL);
 	I_NetClientArgError ("-connect %s: no IPv4 address", host);
 	break;
       default:
+	D_ClientLog (N_LOG_ERROR, "client", "start_failed", "no_thread",
+		     -1, NULL, 0);
+	I_NetLogClose (NULL);
 	I_NetClientArgError ("D_ClientCheckParms: cannot start the"
 			     " network thread");
     }

@@ -84,6 +84,10 @@ fi
 [ -f "$WAD" ] || { echo "FAIL: $WAD not found"; exit 2; }
 
 mkdir -p "$OUT" "$TBIN"
+# D07: the client writes JSONL logs under "artifacts" in the current
+# directory unless told otherwise. That would be linuxdoom-1.10/artifacts
+# here, which git does not ignore: keep them with this run's evidence.
+export DNET_LOG_ROOT="$OUT/nlog"
 cd "$DOOMDIR" || exit 2
 
 start_stub() {
@@ -323,12 +327,32 @@ if gcc $CF -o "$LG/run-1plus99" tools/run_1plus99.c \
         linux/lib/libdnet.a -lcrypto -pthread >"$OUT/launcher_build.log" 2>&1 \
    && gcc $CF -o "$LG/doom-loadgen" n_loadgen.c n_lgstats.c n_lgbot.c n_lgproto_dnet.c \
         linux/lib/libdnet.a -lcrypto -pthread -lm >>"$OUT/launcher_build.log" 2>&1 && [ -x "$MOCK" ]; then
+    # B's review of PR #36: the launcher takes any line of the client's
+    # stdout or stderr holding its ready word as "ready". The client's
+    # logs go to a directory that is named after that very word here, in
+    # both runs below. First with no server at all: the client never gets
+    # to its ready line, so no bot may be started.
+    CR="$OUT/${WORD}_logs"
+    DNET_LOG_ROOT="$CR" "$LG/run-1plus99" --client "$BIN" --loadgen "$LG/doom-loadgen" --port "$PORT" --wad "$WAD" \
+        --display "$DISP" --bots 1 --expect-players 2 --duration 5 --warmup 0 --ready-timeout 20 \
+        --out "$OUT/launch_noserver" --log-dir "$CR" >"$OUT/launch_noserver.out" 2>&1
+    rc=$?
+    L="$OUT/launch_noserver/launcher.log"; C="$OUT/launch_noserver/client.log"
+    check "no server, logs under a directory named $WORD: the client did log there" \
+        [ "$(ls "$CR"/*/logs/client-*.log 2>/dev/null | wc -l)" -ge 1 ]
+    check "no server: nothing the client printed holds the ready word ($(grep -ac "$WORD" "$C") lines)" \
+        [ -s "$C" -a "$(grep -ac "$WORD" "$C")" -eq 0 ]
+    check "no server: the launcher failed (exit code $rc) without seeing a ready client" \
+        [ "$rc" -ne 0 -a "$(grep -c 'client ready' "$L")" -eq 0 ]
+    check "no server: no bot was started" \
+        [ "$(grep -c 'loadgen started' "$L")" -eq 0 -a "$(grep -ac '^\[loadgen\]' "$OUT/launch_noserver.out")" -eq 0 ]
+
     "$MOCK" --port "$PORT" --wad "$WAD" --expected-players 2 >"$OUT/launch.mock" 2>&1 &
     MOCKPID=$!
     for _ in $(seq 1 50); do grep -q MOCK_READY "$OUT/launch.mock" && break; sleep 0.1; done
-    "$LG/run-1plus99" --client "$BIN" --loadgen "$LG/doom-loadgen" --port "$PORT" --wad "$WAD" \
+    DNET_LOG_ROOT="$CR" "$LG/run-1plus99" --client "$BIN" --loadgen "$LG/doom-loadgen" --port "$PORT" --wad "$WAD" \
         --display "$DISP" --bots 1 --expect-players 2 --duration 5 --warmup 0 --ready-timeout 20 \
-        --out "$OUT/launch" --log-dir "$OUT/launch-logs" >"$OUT/launch.out" 2>&1
+        --out "$OUT/launch" --log-dir "$CR" >"$OUT/launch.out" 2>&1
     rc=$?
     kill "$MOCKPID" 2>/dev/null; wait "$MOCKPID" 2>/dev/null; MOCKPID=""
     L="$OUT/launch/launcher.log"; C="$OUT/launch/client.log"
@@ -336,6 +360,10 @@ if gcc $CF -o "$LG/run-1plus99" tools/run_1plus99.c \
     check "launcher saw the ready line, with its default pattern" grep -q 'client ready' "$L"
     a=$(grep -n 'client ready' "$L" | head -1 | cut -d: -f1); b=$(grep -n 'loadgen started' "$L" | head -1 | cut -d: -f1)
     check "the bot was started after the client was ready" [ "${a:-9}" -lt "${b:-0}" ]
+    a=$(grep -an "^\[client\] $WORD player_id=0 session=[0-9][0-9]*\$" "$OUT/launch.out" | head -1 | cut -d: -f1)
+    b=$(grep -an '^\[loadgen\]' "$OUT/launch.out" | head -1 | cut -d: -f1)
+    check "with the logs under a directory named $WORD: the bot's first line (line ${b:-none}) comes after the client's real ready line (line ${a:-none})" \
+        [ -n "$a" -a -n "$b" -a "${a:-9}" -lt "${b:-0}" ]
     check "room check: 2 players in one match"      grep -q 'room check ok: 2 players' "$L"
     check "client log: one ready line, exact text"  [ "$(grep -ac "$WORD" "$C")" -eq 1 -a "$(grep -ac "^$WORD player_id=0 session=[0-9][0-9]*\$" "$C")" -eq 1 ]
     check "client ended by the launcher's SIGTERM: exit 0, reason=signal" \
@@ -368,8 +396,21 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     run tsan_stuck lobby "" -connect_readyhold 100000
     check "tsan READY never written: exit code 3, reason=handshake_failed" [ "$rc" -eq 3 -a "$(field reason "$S2")" = handshake_failed ]
     unset CLIENT
-    n=$(cat "$OUT"/tsan_*.log | grep -ac 'WARNING: ThreadSanitizer')
-    check "no ThreadSanitizer report in 6 runs ($n found)" [ "$n" -eq 0 ]
+    # A sanitizer report is not only "WARNING:": a crash it catches ends
+    # with "SUMMARY: ThreadSanitizer: stack-overflow ..." after an "ERROR:"
+    # line, and "FATAL:" is its own failure. Run logs only, never the
+    # compiler's tsan_build.log.
+    tw=0 ts=0 tf=0
+    for f in "$OUT"/tsan_*.log; do
+        case "$f" in */tsan_build.log) continue ;; esac
+        [ -e "$f" ] || continue
+        tw=$((tw + $(grep -ac 'WARNING: ThreadSanitizer:' "$f")))
+        ts=$((ts + $(grep -ac 'SUMMARY: ThreadSanitizer:' "$f")))
+        tf=$((tf + $(grep -acE '(FATAL|ERROR): ThreadSanitizer:' "$f")))
+    done
+    grep -aHE '(SUMMARY|FATAL|ERROR): ThreadSanitizer:' "$OUT"/tsan_*.log 2>/dev/null | grep -v tsan_build.log | sed 's/^/   /' | head -20
+    check "no ThreadSanitizer report in 6 runs ($tw WARNING, $ts SUMMARY, $tf FATAL or ERROR found)" \
+        [ "$tw" -eq 0 -a "$ts" -eq 0 -a "$tf" -eq 0 ]
 else
     fail "ThreadSanitizer build failed (see $OUT/tsan_build.log)"
 fi

@@ -67,6 +67,7 @@ rcsid[] = "$Id: m_bbox.c,v 1.1 1997/02/03 22:45:10 b1 Exp $";
 #include "n_socket.h"
 #include "n_time.h"
 #include "n_hash.h"
+#include "n_log.h"
 
 
 
@@ -612,6 +613,10 @@ typedef struct
     uint64_t		ready_end;	// out_queued just after READY
     uint64_t		ready_queued_at;
     uint64_t		hold_until;	// test only, 0 = none
+    // D07
+    boolean		pong_lost;	// the end was the PONG limit
+    uint64_t		err_logged;	// last time an ERROR was logged
+    unsigned		err_unlogged;	// ERRORs since then
 
     // Counters; the main thread reads them after the join.
     i_netstats_t	st;
@@ -637,6 +642,123 @@ static void I_NetTcpEnd (nettcp_t* t, int why)
 {
     if (!t->end)
 	t->end = why;
+}
+
+// D07. The one logger of this process (n_log.h, libdnet.a). The main
+// thread opens it before the network thread exists and closes it after
+// the join, so the thread reads this pointer without a lock. n_log_emit
+// copies the event and only queues it: the file is written by the
+// logger's own thread.
+static n_log_t*		netlog;
+
+//
+// One record from the network thread. Never call this with a lock of
+// i_netq.h or netroom_lock held: the I_NetQ* calls lock and unlock
+// inside themselves, so every caller below is outside them.
+// req 0, code < 0 and err 0 mean "no such field".
+//
+static void
+I_NetTcpLog
+( nettcp_t*		t,
+  n_log_level_t		level,
+  const char*		event,
+  const char*		reason,
+  uint32_t		req,
+  int			code,
+  int			err,
+  const n_log_counter_t* counters,
+  int			count )
+{
+    n_log_event_t	e;
+
+    if (!netlog)
+	return;
+    memset (&e, 0, sizeof(e));
+    e.level = level;
+    e.component = "network";
+    e.event = event;
+    e.reason = reason;
+    if (t->session)
+    {
+	e.present |= N_LOG_HAS_SESSION_ID;
+	e.session_id = t->session;
+    }
+    if (t->st.tcp_player >= 0)
+    {
+	e.present |= N_LOG_HAS_PLAYER_ID;
+	e.player_id = t->st.tcp_player;
+    }
+    if (req)
+    {
+	e.present |= N_LOG_HAS_REQUEST_ID;
+	e.request_id = req;
+    }
+    if (t->st.tcp_snaps_in)
+    {
+	e.present |= N_LOG_HAS_SERVER_TICK;
+	e.server_tick = t->last_tick;
+    }
+    if (code >= 0)
+    {
+	e.present |= N_LOG_HAS_CODE;
+	e.code = code;
+    }
+    if (err)
+    {
+	e.present |= N_LOG_HAS_ERRNO;
+	e.sys_errno = err;
+    }
+    e.counters = counters;
+    e.counter_count = count;
+    n_log_emit (netlog, &e);
+}
+
+// The last record of the network thread: why the source stopped.
+// code is I_NETEND_* (0 = asked to stop), reason the state it was in.
+static void I_NetTcpLogEnd (nettcp_t* t)
+{
+    static const char*	states[] =
+    {
+	"connecting", "hello_sent", "joined", "lobby", "running",
+	"leaving", "closed"
+    };
+    n_log_counter_t	c[8];
+    const char*		event = "link_closed";
+    n_log_level_t	level = N_LOG_WARN;
+
+    switch (t->end)
+    {
+      case 0:
+	level = N_LOG_INFO;
+	break;
+      case I_NETEND_CONNECT:	event = "connect_failed"; break;
+      case I_NETEND_HANDSHAKE:	event = "handshake_rejected"; break;
+      case I_NETEND_WAD:	event = "wad_mismatch"; break;
+      case I_NETEND_PROTO:	event = "protocol_error"; break;
+      case I_NETEND_SENDQ:	event = "sendq_full"; break;
+      case I_NETEND_SERVERERR:	event = "server_error"; break;
+      case I_NETEND_SHUTDOWN:
+	event = "server_shutdown";
+	level = N_LOG_INFO;
+	break;
+      default:
+	event = t->pong_lost ? "pong_timeout"
+	      : t->st.tcp_errno ? "link_error" : "peer_closed";
+	break;
+    }
+
+    c[0].name = "frames_in";	c[0].value = t->st.tcp_frames_in;
+    c[1].name = "snaps_in";	c[1].value = t->st.tcp_snaps_in;
+    c[2].name = "inputs_wire";	c[2].value = t->st.tcp_inputs_wire;
+    c[3].name = "acks";		c[3].value = t->st.tcp_acks;
+    c[4].name = "pings";	c[4].value = t->st.tcp_pings;
+    c[5].name = "pongs";	c[5].value = t->st.tcp_pongs;
+    c[6].name = "server_error";	c[6].value = t->st.tcp_error;
+    c[7].name = "bytes_in";	c[7].value = t->st.tcp_bytes_in;
+    I_NetTcpLog (t, level, event,
+		 t->state >= 0 && t->state <= NETTCP_ST_CLOSED
+		     ? states[t->state] : NULL,
+		 0, t->end, t->st.tcp_errno, c, 8);
 }
 
 static void
@@ -887,6 +1009,8 @@ static void I_NetTcpWelcome (nettcp_t* t, i_netlink_t* l)
     t->state = NETTCP_ST_JOINED;
     t->welcome_at = t->now;
     I_NetTcpEventArg (l, I_NETEV_WELCOME, w->player_id, t->session);
+    I_NetTcpLog (t, N_LOG_INFO, "welcome", NULL, t->hello_req, -1, 0,
+		 NULL, 0);
 
     // D03: no READY yet, see I_NetTcpSendReady. Joined without READY
     // has no time limit of its own; the PING schedule below keeps the
@@ -905,6 +1029,21 @@ static void I_NetTcpError (nettcp_t* t)
     // A close by the peer is explained by this ERROR, until the server
     // answers one of our requests again (I_NetTcpReplied).
     t->err_open = code;
+
+    // D07: the first one, then at most one record a second.
+    if (!t->err_logged || t->now - t->err_logged >= 1000000000ULL)
+    {
+	n_log_counter_t	c;
+
+	c.name = "not_logged";
+	c.value = t->err_unlogged;
+	I_NetTcpLog (t, N_LOG_WARN, "error_received", NULL,
+		     t->frame->header.request_id, code, 0, &c, 1);
+	t->err_logged = t->now;
+	t->err_unlogged = 0;
+    }
+    else
+	t->err_unlogged++;
 
     // A refused join, and the codes after which the server closes.
     if (t->state < NETTCP_ST_RUNNING
@@ -956,6 +1095,8 @@ static void I_NetTcpSendReady (nettcp_t* t)
     t->deadline = I_NetTcpAfter (t, NETTCP_READY_SEND_MS);
     if (t->ready_hold_ms > 0)
 	t->hold_until = I_NetTcpAfter (t, t->ready_hold_ms);
+    I_NetTcpLog (t, N_LOG_INFO, "ready_sent", NULL, t->ready_req, -1, 0,
+		 NULL, 0);
 }
 
 // Called after every write. Acts once, when the last byte of READY has
@@ -1081,6 +1222,10 @@ static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
 	    t->deadline = 0;	// waiting for the room is not a timeout
 	    I_NetTcpEvent (l, I_NETEV_READY_ACK, 0);
 	    I_NetTcpReplied (t);
+	    // D07: not the launcher's word for this, which may appear
+	    // in one stdout line only (d_net.c).
+	    I_NetTcpLog (t, N_LOG_INFO, "client_handover_ready", NULL,
+			 h->request_id, -1, 0, NULL, 0);
 	}
 	break;
 
@@ -1097,6 +1242,14 @@ static void I_NetTcpHandle (nettcp_t* t, i_netlink_t* l)
 	    t->sec_start = t->now;
 	    I_NetTcpEvent (l, I_NETEV_MATCH_START,
 			   t->rx->body.match_start.player_count);
+	    {
+		n_log_counter_t	c;
+
+		c.name = "players";
+		c.value = t->rx->body.match_start.player_count;
+		I_NetTcpLog (t, N_LOG_INFO, "match_started", NULL, 0, -1, 0,
+			     &c, 1);
+	    }
 	}
 	break;
 
@@ -1283,10 +1436,13 @@ static void I_NetTcpConnected (nettcp_t* t, i_netlink_t* l)
 	return;
     }
 
+    I_NetTcpLog (t, N_LOG_INFO, "tcp_connected", NULL, 0, -1, 0, NULL, 0);
     I_NetTcpSendHello (t, digest);
     t->state = NETTCP_ST_HELLO_SENT;
     t->deadline = I_NetTcpAfter (t, NETTCP_REPLY_MS);
     I_NetTcpEvent (l, I_NETEV_CONNECTED, 0);
+    I_NetTcpLog (t, N_LOG_INFO, "hello_sent", NULL, t->hello_req, -1, 0,
+		 NULL, 0);
 }
 
 static boolean I_NetTcpOpen (nettcp_t* t)
@@ -1440,6 +1596,7 @@ static void* I_NetTcpThread (void* arg)
 	{
 	    if (dnet_deadline_expired (t->now, t->pong_deadline))
 	    {
+		t->pong_lost = !t->end;
 		t->st.tcp_errno = ETIMEDOUT;
 		I_NetTcpEnd (t, I_NETEND_LINK);
 	    }
@@ -1489,6 +1646,7 @@ static void* I_NetTcpThread (void* arg)
     t->st.tcp = 1;
     t->st.tcp_state = t->state;
     t->st.tcp_end = t->end;
+    I_NetTcpLogEnd (t);
     // Report only when the source stopped by itself. The main thread
     // reads the counters after the join, not from this event.
     if (t->end)
@@ -1573,6 +1731,36 @@ int I_NetClientStartTcp (const char* wadpath, const char* name)
     nettcp_used = true;
     netlink_ready = true;
     return I_NETSTART_OK;
+}
+
+// D07
+int I_NetLogOpen (const char* root)
+{
+    n_log_config_t	cfg;
+
+    if (netlog || netlink_ready)
+	return N_LOG_ERR_INVALID;
+    n_log_config_defaults (&cfg);
+    cfg.role = "client";
+    cfg.run_id = NULL;		// DNET_RUN_ID, or one made by the logger
+    if (root && *root)
+	cfg.output_root = root;
+    cfg.file_level = N_LOG_INFO;
+    cfg.console_level = N_LOG_WARN;	// stderr, never stdout
+    return n_log_init (&cfg, &netlog);
+}
+
+struct n_log* I_NetLogHandle (void)
+{
+    return netlog;
+}
+
+int I_NetLogClose (struct n_log_stats* final)
+{
+    // Only with no network thread left that could still emit.
+    if (!netlog || (netlink_ready && !netlink.joined))
+	return N_LOG_ERR_INVALID;
+    return n_log_close (&netlog, I_NETLOG_CLOSE_MS, final);
 }
 
 // The queues and the wake pipe stay valid afterwards so the counters can

@@ -78,6 +78,10 @@ fi
 [ -f "$WAD" ] || { echo "FAIL: $WAD not found"; exit 2; }
 
 mkdir -p "$OUT" "$TBIN"
+# D07: the client writes JSONL logs under "artifacts" in the current
+# directory unless told otherwise. That would be linuxdoom-1.10/artifacts
+# here, which git does not ignore: keep them with this run's evidence.
+export DNET_LOG_ROOT="$OUT/nlog"
 cd "$DOOMDIR" || exit 2
 
 # run NAME SCENARIO "stub args" [client args...]
@@ -311,8 +315,8 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     run tsan_combat d04-combat "--players 3" -fakesnap_tics 500
     check "tsan combat: clean run, $(field events "$S4") events, $(field stale "$S4") for an old life" \
         [ "$rc" -eq 0 -a "$(field events "$S4")" = 10 -a "$(field stale "$S4")" = 3 ]
-    check "tsan combat: with the red flash (damage taken $(field damage_taken "$S4"), peak $(field damage_peak "$S4"))" \
-        [ "$(field damage_taken "$S4")" = 100 -a "$(field damage_peak "$S4")" -ge 15 ]
+    check "tsan combat: with the red flash (damage taken $(field damage_taken "$S4"), peak $(field damage_peak "$S4") is the fatal 85 alone)" \
+        [ "$(field damage_taken "$S4")" = 100 -a "$(field damage_peak "$S4")" = 85 ]
     run tsan_early d04-early "--players 3" -fakesnap_tics 300
     check "tsan early hits: clean run, $(field dmg_applied "$S4") added when the life came, $(field dmg_discarded "$S4") never due" \
         [ "$rc" -eq 0 -a "$(field dmg_applied "$S4")" = 62 -a "$(field dmg_discarded "$S4")" = 78 -a "$(field damage_peak "$S4")" = 55 ]
@@ -331,16 +335,22 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     # missing log fails the check, never passes it as "nothing found".
     # I_Error prints "Error: " first; z_zone.h's macro says "Z_CT at".
     TSRUNS="crowd churn life combat early flood cam7 cam99"
-    have=0 n=0 z=0
+    # A sanitizer report is not only "WARNING:": a crash it catches ends
+    # with "SUMMARY: ThreadSanitizer: stack-overflow ..." after an "ERROR:"
+    # line, and "FATAL:" is its own failure.
+    have=0 n=0 z=0 ts=0 tf=0
     for r in $TSRUNS; do
         f="$OUT/tsan_$r.log"
         [ -s "$f" ] || { echo "   missing or empty: $f"; continue; }
         have=$((have+1))
-        n=$((n + $(grep -ac 'WARNING: ThreadSanitizer' "$f")))
+        n=$((n + $(grep -ac 'WARNING: ThreadSanitizer:' "$f")))
+        ts=$((ts + $(grep -ac 'SUMMARY: ThreadSanitizer:' "$f")))
+        tf=$((tf + $(grep -acE '(FATAL|ERROR): ThreadSanitizer:' "$f")))
+        grep -aHE '(SUMMARY|FATAL|ERROR): ThreadSanitizer:' "$f" | sed 's/^/   /' | head -5
         z=$((z + $(grep -acE '^Error: Z_(ChangeTag|CT)' "$f")))
     done
-    check "no ThreadSanitizer report and no Z_ChangeTag error in 8 runs ($have logs read, $n and $z found)" \
-        [ "$have" -eq 8 -a "$n" -eq 0 -a "$z" -eq 0 ]
+    check "no ThreadSanitizer report and no Z_ChangeTag error in 8 runs ($have logs read; $n WARNING, $ts SUMMARY, $tf FATAL or ERROR; $z Z_ChangeTag)" \
+        [ "$have" -eq 8 -a "$n" -eq 0 -a "$ts" -eq 0 -a "$tf" -eq 0 -a "$z" -eq 0 ]
 else
     fail "ThreadSanitizer build failed (see $OUT/tsan_build.log)"
 fi

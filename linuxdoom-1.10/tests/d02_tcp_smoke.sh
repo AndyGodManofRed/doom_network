@@ -65,6 +65,10 @@ now_ms() { date +%s%3N; }
 
 cd "$DOOMDIR" || exit 1
 mkdir -p linux "$TBIN" "$OUT"
+# D07: the client writes JSONL logs under "artifacts" in the current
+# directory unless told otherwise. That would be linuxdoom-1.10/artifacts
+# here, which git does not ignore: keep them with this run's evidence.
+export DNET_LOG_ROOT="$OUT/nlog"
 export DOOMWADDIR="$REPO"
 WAD=""
 for w in doom1.wad doom.wad doomu.wad; do [ -f "$REPO/$w" ] && WAD="$REPO/$w"; done
@@ -323,8 +327,21 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     collect tsan_term
     check "tsan SIGTERM run: exit code 0, LEAVE received" [ "$rc" -eq 0 -a "$(field leave "$SS")" = 1 ]
     unset CLIENT
-    n=$(cat "$OUT"/tsan_*.log | grep -ac 'WARNING: ThreadSanitizer')
-    check "no ThreadSanitizer report in 4 runs ($n found)" [ "$n" -eq 0 ]
+    # A sanitizer report is not only "WARNING:": a crash it catches ends
+    # with "SUMMARY: ThreadSanitizer: stack-overflow ..." after an "ERROR:"
+    # line, and "FATAL:" is its own failure. Run logs only, never the
+    # compiler's tsan_build.log.
+    tw=0 ts=0 tf=0
+    for f in "$OUT"/tsan_*.log; do
+        case "$f" in */tsan_build.log) continue ;; esac
+        [ -e "$f" ] || continue
+        tw=$((tw + $(grep -ac 'WARNING: ThreadSanitizer:' "$f")))
+        ts=$((ts + $(grep -ac 'SUMMARY: ThreadSanitizer:' "$f")))
+        tf=$((tf + $(grep -acE '(FATAL|ERROR): ThreadSanitizer:' "$f")))
+    done
+    grep -aHE '(SUMMARY|FATAL|ERROR): ThreadSanitizer:' "$OUT"/tsan_*.log 2>/dev/null | grep -v tsan_build.log | sed 's/^/   /' | head -20
+    check "no ThreadSanitizer report in 4 runs ($tw WARNING, $ts SUMMARY, $tf FATAL or ERROR found)" \
+        [ "$tw" -eq 0 -a "$ts" -eq 0 -a "$tf" -eq 0 ]
 else
     fail "ThreadSanitizer build failed (see $OUT/tsan_build.log)"
 fi
