@@ -322,9 +322,21 @@ elif make O=linux/tsan CC="gcc -g -fsanitize=thread" >"$OUT/tsan_build.log" 2>&1
     check "tsan player_id 99 of 100, leave and return: clean run, view on player $(field view_player "$S4"), $(field reused "$S4") used again" \
         sound && check "tsan player_id 99: late camera switch, players came back" [ "$(field camera_late "$S4")" = 1 -a "$(field view_player "$S4")" = 99 -a "$(field reused "$S4")" -gt 0 ]
     unset CLIENT
-    n=$(cat "$OUT"/tsan_*.log | grep -ac 'WARNING: ThreadSanitizer')
-    z=$(cat "$OUT"/tsan_*.log | grep -ac 'Z_ChangeTag')
-    check "no ThreadSanitizer report and no Z_ChangeTag error in 8 runs ($n and $z found)" [ "$n" -eq 0 -a "$z" -eq 0 ]
+    # Only the 8 run logs are read, by name: tsan_build.log is the
+    # compiler's output, where the name Z_ChangeTag is not an error. A
+    # missing log fails the check, never passes it as "nothing found".
+    # I_Error prints "Error: " first; z_zone.h's macro says "Z_CT at".
+    TSRUNS="crowd churn life combat early flood cam7 cam99"
+    have=0 n=0 z=0
+    for r in $TSRUNS; do
+        f="$OUT/tsan_$r.log"
+        [ -s "$f" ] || { echo "   missing or empty: $f"; continue; }
+        have=$((have+1))
+        n=$((n + $(grep -ac 'WARNING: ThreadSanitizer' "$f")))
+        z=$((z + $(grep -acE '^Error: Z_(ChangeTag|CT)' "$f")))
+    done
+    check "no ThreadSanitizer report and no Z_ChangeTag error in 8 runs ($have logs read, $n and $z found)" \
+        [ "$have" -eq 8 -a "$n" -eq 0 -a "$z" -eq 0 ]
 else
     fail "ThreadSanitizer build failed (see $OUT/tsan_build.log)"
 fi
