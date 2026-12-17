@@ -248,6 +248,27 @@ void I_NetClientSend (const i_netout_t* msg);
 
 void I_NetClientGetStats (i_netstats_t* out);
 
+// D07: the shared logger of n_log.h (libdnet.a), one for the process.
+// Records go to <root>/<run id>/logs/client-<pid>.log as JSON lines; WARN
+// and ERROR also go to stderr. Nothing of it is written to stdout.
+// The main thread and the network thread both emit through the handle;
+// n_log_emit copies and queues, a thread of the logger writes the file.
+// Rules for callers: never from a signal handler, never with a lock of
+// i_netq.h held.
+//
+// I_NetLogOpen: main thread, before the network thread is started. root
+// NULL means "artifacts" under the current directory. The run id comes
+// from DNET_RUN_ID, or the logger makes one. Returns an n_log_result_t;
+// below 0 there is no logger and the client runs without one.
+// I_NetLogHandle: NULL when there is none.
+// I_NetLogClose: main thread, after I_NetClientStop. Waits at most two
+// seconds for the logger to write what is queued.
+struct n_log;
+struct n_log_stats;
+int I_NetLogOpen (const char* root);
+struct n_log* I_NetLogHandle (void);
+int I_NetLogClose (struct n_log_stats* final);
+
 // Replaces the SIGINT and SIGTERM handlers with one that only sets a
 // flag. I_NetClientQuitSignal returns the signal number, or 0.
 void I_NetClientInstallSignals (void);
