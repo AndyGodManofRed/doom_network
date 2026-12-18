@@ -82,6 +82,7 @@ typedef struct
     int has_p0;
     uint16_t ev_kind, ev_attacker, ev_victim, ev_damage;
     uint32_t ev_tick;
+    uint16_t phase, joined;	/* ROOM_STATUS */
 } got_t;
 
 static room_loop_t loop;		/* about 150 KiB */
@@ -156,6 +157,10 @@ static void note (int w, const ipc_message_view_t *v)
 	break;
       case DNET_OP_MATCH_START:
 	g->count = msg.body.match_start.player_count;
+	break;
+      case DNET_OP_ROOM_STATUS:
+	g->phase = msg.body.room_status.phase;
+	g->joined = msg.body.room_status.joined;
 	break;
       case DNET_OP_SNAPSHOT:
 	g->count = msg.body.snapshot.player_count;
@@ -312,6 +317,17 @@ static void wk_gone (int w, uint32_t conn, uint32_t sess)
 static uint32_t conn_of (int w)
 {
     return 10u + (uint32_t)w;
+}
+
+/* a HELLO from connection conn on Worker w */
+static void wk_hello (int w, uint32_t conn)
+{
+    memset (&msg, 0, sizeof msg);
+    msg.body.hello.kind = DNET_CLIENT_SIMULATED;
+    memcpy (msg.body.hello.wad_sha256, wad, sizeof wad);
+    msg.body.hello.name_len = 3;
+    memcpy (msg.body.hello.name, "bot", 4);
+    wk_frame (w, conn, DNET_OP_HELLO, 0, &msg);
 }
 
 static void test_join (void)
@@ -629,6 +645,118 @@ static void test_open_fail (const room_config_t *cfg, int epfd)
     }
 }
 
+/* the four Worker ends of new socket pairs, and a new loop on the
+ * Room ends */
+static int open_loop (const room_config_t *cfg, int epfd)
+{
+    ipc_channel_config_t cc;
+    int room_fd[NW], sv[2], w;
+
+    for (w = 0; w < NW; w++)
+    {
+	CHECK (socketpair (AF_UNIX,
+			   SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0,
+			   sv) == 0);
+	room_fd[w] = sv[0];
+	memset (&cc, 0, sizeof cc);
+	cc.role = IPC_ENDPOINT_WORKER;
+	cc.worker_id = (uint16_t)w;
+	cc.max_queued_messages = IPC_MAX_QUEUED_MESSAGES;
+	cc.max_queued_bytes = IPC_MAX_QUEUED_BYTES;
+	CHECK (ipc_channel_init (&cc, sv[1], &wk[w], NULL) == IPC_OK);
+	eof_seen[w] = bad_seen[w] = 0;
+    }
+    return room_loop_open (&loop, cfg, epfd, room_fd, 16, 0);
+}
+
+/* J (#41 review): in the lobby, Worker 0, the first one a broadcast goes
+ * to, stops reading and fills up while a ROOM_STATUS is broadcast. It is
+ * dropped once, and every other Worker gets the status without its
+ * player after the older one, never before it: a client must not end up
+ * with an old player count or phase. */
+static void test_lobby_order (const room_config_t *base, int epfd)
+{
+    room_config_t cfg = *base;
+    const got_t *g;
+    int before[NW], small = 4096, w, k, i, seen_new;
+    uint32_t conn = 100;
+
+    cfg.expected = 8;		/* the lobby never fills: no countdown */
+    if (open_loop (&cfg, epfd) != 0)
+    {
+	CHECK (!"room_loop_open for the lobby case");
+	return;
+    }
+    CHECK (setsockopt (ipc_channel_fd (loop.ch[0]), SOL_SOCKET, SO_SNDBUF,
+		       &small, sizeof small) == 0);
+
+    clear ();
+    wk_hello (0, conn++);	/* Worker 0's player; it reads no more */
+    service ();
+    for (w = 1; w < NW; w++)
+	drain (w);
+    CHECK (loop.room.joined == 1);
+
+    /* a player on Worker 1 joins and leaves: two broadcasts a round */
+    for (k = 0; k < 200 && room_loop_worker_up (&loop, 0); k++)
+    {
+	for (w = 1; w < NW; w++)
+	    before[w] = ngot[w];
+	wk_hello (1, conn);
+	service ();
+	for (w = 1; w < NW; w++)
+	    drain (w);
+	if (!room_loop_worker_up (&loop, 0))
+	    break;
+	for (w = 1; w < NW; w++)
+	    before[w] = ngot[w];
+	wk_gone (1, conn, 0);
+	service ();
+	for (w = 1; w < NW; w++)
+	    drain (w);
+	conn++;
+    }
+    printf ("lobby order: Worker 0 dropped in round %d, %d players left\n",
+	    k, (int)loop.room.joined);
+    CHECK (!room_loop_worker_up (&loop, 0));
+    CHECK (loop.lost[0] == ROOM_LOST_QUEUE_FULL && loop.workers_lost == 1);
+    CHECK (loop.room.slot[0].state == ROOM_SLOT_FREE);
+    CHECK (loop.room.phase == DNET_PHASE_LOBBY);
+
+    for (w = 1; w < NW; w++)
+    {
+	/* the newest status a Worker has is the Room's state now */
+	g = last (w, DNET_OP_ROOM_STATUS);
+	CHECK (g && g->ok && g->phase == DNET_PHASE_LOBBY
+	       && g->joined == loop.room.joined);
+	/* in the round that dropped Worker 0, nothing older follows the
+	 * status without Worker 0's player */
+	seen_new = 0;
+	for (i = before[w]; i < ngot[w]; i++)
+	{
+	    if (got[w][i].opcode != DNET_OP_ROOM_STATUS)
+		continue;
+	    if (got[w][i].joined == loop.room.joined)
+		seen_new = 1;
+	    else
+		CHECK (!seen_new);
+	}
+	CHECK (seen_new);
+    }
+
+    /* once only: later rounds drop nothing more */
+    for (k = 0; k < 5; k++)
+	service ();
+    CHECK (loop.workers_lost == 1);
+    for (k = 0; k < 600 && !eof_seen[0]; k++)
+	drain (0);
+    CHECK (eof_seen[0]);		/* Worker 0 sees the Room hang up */
+
+    room_loop_close (&loop);
+    for (w = 0; w < NW; w++)
+	ipc_channel_close (&wk[w]);
+}
+
 int main (void)
 {
     static char *args[] = { "b04b_loop_test", "-iwad", NULL, "-warp", "1",
@@ -713,6 +841,7 @@ int main (void)
     room_loop_close (&loop);
     for (w = 0; w < NW; w++)
 	ipc_channel_close (&wk[w]);
+    test_lobby_order (&cfg, epfd);
     close (epfd);
     printf ("B04b loop: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

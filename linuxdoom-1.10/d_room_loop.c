@@ -22,6 +22,7 @@
 #include "g_game.h"	// again: C08's DTO functions need n_types.h
 
 static void RL_Dispatch (room_loop_t* L, room_out_t* out);
+static void RL_RunDrops (room_loop_t* L);
 
 
 //
@@ -59,6 +60,8 @@ static bool RL_CanSpawn (void* ctx)
 //  Worker w's channel failed: remove it from epoll, then close it, then
 //  the Room drops that Worker's players. Once only: a closed channel is
 //  NULL. The Room's replies (ROOM_STATUS in the lobby) go to the others.
+//  While records are being queued (L->sending), the Room is told only
+//  after that queuing, by RL_RunDrops: see there.
 //
 static void
 RL_Drop
@@ -81,9 +84,43 @@ RL_Drop
     printf ("room loop: worker %u lost: %s (errno %d)\n", (unsigned)w,
 	    names[why], err);
 
-    room_out_reset (&L->drop_out[w]);
-    room_on_worker_lost (&L->room, (uint16_t)w, &L->drop_out[w]);
-    RL_Dispatch (L, &L->drop_out[w]);
+    L->drop_pending[w] = true;
+    if (L->sending == 0)
+	RL_RunDrops (L);
+}
+
+//
+// RL_RunDrops
+//  Tell the Room of the Workers dropped but not told yet, one at a time,
+//  and send its replies. It runs when no records are being queued: a
+//  Worker found full in the middle of a broadcast must not have the
+//  Room's newer ROOM_STATUS (without that Worker's players) queued on
+//  the other Workers before the older one still being sent to them
+//  (#41 review). A drop found while these replies are sent is picked up
+//  by the loop here, not by a nested call.
+//
+static void RL_RunDrops (room_loop_t* L)
+{
+    uint32_t	w;
+    bool	again;
+
+    if (L->running_drops)
+	return;
+    L->running_drops = true;
+    do
+    {
+	again = false;
+	for (w=0 ; w<IPC_WORKER_COUNT ; w++)
+	    if (L->drop_pending[w])
+	    {
+		L->drop_pending[w] = false;
+		room_out_reset (&L->drop_out[w]);
+		room_on_worker_lost (&L->room, (uint16_t)w, &L->drop_out[w]);
+		RL_Dispatch (L, &L->drop_out[w]);
+		again = true;
+	    }
+    } while (again);
+    L->running_drops = false;
 }
 
 static void RL_Fatal (room_loop_t* L, const char* why)
@@ -127,7 +164,8 @@ RL_Send
 //
 // RL_Dispatch
 //  The Room's actions: a REPLY to its own Worker, a BROADCAST to every
-//  Worker still up. A reply to a Worker already dropped is skipped.
+//  Worker still up. A reply to a Worker already dropped is skipped. A
+//  Worker dropped meanwhile is told to the Room after the last action.
 //
 static void RL_Dispatch (room_loop_t* L, room_out_t* out)
 {
@@ -138,6 +176,7 @@ static void RL_Dispatch (room_loop_t* L, room_out_t* out)
 
     if (out->overflow)
 	RL_Fatal (L, "room outbox overflow");
+    L->sending++;
     for (k=0 ; k<out->count ; k++)
     {
 	a = &out->act[k];
@@ -155,6 +194,8 @@ static void RL_Dispatch (room_loop_t* L, room_out_t* out)
 	    RL_Send (L, w, &v, IPC_QUEUE_RELIABLE);
 	}
     }
+    if (--L->sending == 0)
+	RL_RunDrops (L);
 }
 
 

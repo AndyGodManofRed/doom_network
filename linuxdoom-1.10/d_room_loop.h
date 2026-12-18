@@ -20,7 +20,11 @@
 //	system error, a full queue) is dropped once: its epoll interest
 //	is removed, the channel closed, then room_on_worker_lost removes
 //	that Worker's players (no corpse, no kill). The other Workers go
-//	on.
+//	on. A failure found while records are being queued (a full queue
+//	in the middle of a broadcast) reaches the Room only once that
+//	queuing is over, so on every Worker the Room's newer replies
+//	(a ROOM_STATUS without the lost players) come after the older
+//	ones, never before them.
 //
 //	The tick clock is in d_room_main.h; the control channel (GO,
 //	READY, FATAL, STOP) comes with batch b3.
@@ -58,6 +62,9 @@ typedef struct
     bool		writing[IPC_WORKER_COUNT];	// EPOLLOUT is on
     room_lost_t		lost[IPC_WORKER_COUNT];
     int			lost_errno[IPC_WORKER_COUNT];
+    bool		drop_pending[IPC_WORKER_COUNT];	// closed, Room not told yet
+    int			sending;	// RL_Dispatch depth
+    bool		running_drops;	// in RL_RunDrops
     bool		started;	// the engine's match is on
     bool		fatal;		// a bug: the Room must stop (b3: FATAL)
     const char*		fatal_why;
