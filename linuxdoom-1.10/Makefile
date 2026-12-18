@@ -38,6 +38,7 @@ SERVER_STARTUP_TEST = $(O)/tests/b01_startup_faults
 IPC_RECORD_TEST = $(O)/tests/b03_ipc_test
 IPC_SOCKET_TEST = $(O)/tests/b03_ipc_socket_test
 IPC_CHANNEL_TEST = $(O)/tests/b03_ipc_channel_test
+WORKER_INGRESS_TEST = $(O)/tests/b02_worker_test
 PYTHON ?= python3
 MOCK_WAD ?= ../doom1.wad
 DNET_OBJS = $(addprefix $(O)/common/,n_proto.o n_proto_body.o n_crc.o n_time.o n_hash.o n_socket.o \
@@ -119,12 +120,12 @@ CLIENT_DEPS = $(CLIENT_OBJS:.o=.d)
 
 all:	 $(O)/linuxxdoom
 
-.PHONY: all clean lib server test-proto test-common test-logger test-mock-server test-server-config test-server-startup test-ipc-records test-ipc-sockets test-ipc-channel
+.PHONY: all clean lib server test-proto test-common test-logger test-mock-server test-server-config test-server-startup test-ipc-records test-ipc-sockets test-ipc-channel test-worker-ingress
 
 clean:
 	rm -f $(CLIENT_OBJS) $(CLIENT_DEPS) $(O)/linuxxdoom $(PROTO_TESTS) $(COMMON_TESTS) $(LOG_TEST) $(MOCK_SERVER)
 	rm -f $(SERVER_CONFIG_TEST) $(SERVER_STARTUP_TEST) $(SERVER_OBJS) $(SERVER_DEPS) $(SERVER)
-	rm -f $(IPC_RECORD_TEST) $(IPC_SOCKET_TEST) $(IPC_CHANNEL_TEST)
+	rm -f $(IPC_RECORD_TEST) $(IPC_SOCKET_TEST) $(IPC_CHANNEL_TEST) $(WORKER_INGRESS_TEST)
 	rm -f $(DNET_OBJS) $(DNET_DEPS) $(DNET_LIB) $(DNET_LIB).tmp
 
 lib: $(DNET_LIB)
@@ -222,6 +223,13 @@ test-ipc-channel: $(IPC_CHANNEL_TEST)
 
 $(IPC_RECORD_TEST) $(IPC_SOCKET_TEST) $(IPC_CHANNEL_TEST): $(O)/tests/%: tests/%.c tests/b03_ipc_vectors.c tests/b03_ipc_vectors.h i_ipc.c i_ipc.h n_proto.h n_types.h n_proto_internal.h n_crc_internal.h $(DNET_LIB) Makefile | $(O)/tests
 	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG $(filter %.c,$^) $(DNET_LIB) $(DNET_LIBS) -o $@
+
+test-worker-ingress: $(WORKER_INGRESS_TEST)
+	"$(WORKER_INGRESS_TEST)"
+
+# Test hooks in i_worker.c are compiled only into this test binary.
+$(WORKER_INGRESS_TEST): tests/b02_worker_test.c tests/b03_ipc_vectors.c tests/b03_ipc_vectors.h i_worker.c i_worker.h i_ipc.c i_ipc.h n_proto.h n_types.h n_proto_internal.h n_crc_internal.h $(DNET_LIB) Makefile | $(O)/tests
+	$(CC) $(CPPFLAGS) $(COMMON_TEST_CFLAGS) -UNDEBUG -DI_WORKER_TESTING $(filter %.c,$^) $(DNET_LIB) $(DNET_LIBS) -o $@
 
 $(O) $(O)/tests $(O)/common $(O)/lib $(O)/server:
 	mkdir -p $@
