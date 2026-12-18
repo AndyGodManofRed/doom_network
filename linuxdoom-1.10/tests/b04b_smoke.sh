@@ -11,6 +11,9 @@
 #         (twice), the last player. Each body leaves the world with no
 #         corpse and no kill, nothing points at it any more, and the
 #         others go on shooting.
+#   3. tests/b04b_loop_test.c (batch b2): the Room loop (d_room_loop.c)
+#      with the engine and four real SOCK_SEQPACKET channels; the test
+#      plays the Workers with B's ipc_channel_* (see the file).
 #      I  -iwad: a folder holds doom1.wad and another file named
 #         doom.wad. Without -iwad the engine's search loads doom.wad
 #         (B's case in PR #30); with -iwad it loads exactly the file
@@ -171,6 +174,34 @@ iwad missing "$W" -iwad "$W/doomu.wad"; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'cannot read' "$RUN/i_missing.log" \
     && pass "I: a missing -iwad file stops the engine (exit $rc)" \
     || fail "I: -iwad of a missing file should stop (exit $rc, see $RUN/i_missing.log)"
+
+echo "== 6. b2: the Room loop with the engine and four Worker channels"
+# The engine objects of section 2 without i_main (the test has main),
+# plus the loop, the adapter, the clock and B's i_ipc.c (built as B
+# builds it). C's files with -Werror.
+lobjs=""
+for o in $objs; do
+    [ "$o" = "$OUT/i_main.o" ] || lobjs="$lobjs $o"
+done
+LBIN="$OUT/b04b_loop_test"
+: >"$OUT/b04b_loop_build.log"
+if gcc $CFLAGS_BASE -DDOOM_HEADLESS -Werror -c d_room_ipc.c -o "$OUT/d_room_ipc.o" 2>>"$OUT/b04b_loop_build.log" \
+   && gcc $CFLAGS_BASE -DDOOM_HEADLESS -Werror -c d_room_loop.c -o "$OUT/d_room_loop.o" 2>>"$OUT/b04b_loop_build.log" \
+   && gcc $CFLAGS_BASE -DDOOM_HEADLESS -Werror -c d_room_main.c -o "$OUT/d_room_main.o" 2>>"$OUT/b04b_loop_build.log" \
+   && gcc $CFLAGS_BASE -DDOOM_HEADLESS -Werror -c tests/b04b_loop_test.c -o "$OUT/b04b_loop_test.o" 2>>"$OUT/b04b_loop_build.log" \
+   && gcc -std=gnu11 -g -c i_ipc.c -o "$OUT/b04b_i_ipc.o" 2>>"$OUT/b04b_loop_build.log" \
+   && gcc -o "$LBIN" "$OUT/b04b_loop_test.o" "$OUT/d_room_loop.o" "$OUT/d_room_ipc.o" \
+          "$OUT/d_room_main.o" "$OUT/b04b_i_ipc.o" $lobjs "$DNET_LIB" -lm -lcrypto -pthread \
+          2>>"$OUT/b04b_loop_build.log"; then
+    (cd "$RUN" && env -u DISPLAY -u WAYLAND_DISPLAY B04B_IWAD="$WAD" \
+        timeout 120 "$LBIN") >"$RUN/loop.log" 2>&1
+    rc=$?
+    grep -E '^(FAIL|replace:|queue full|room loop:)' "$RUN/loop.log"
+    tail -1 "$RUN/loop.log"
+    [ "$rc" -eq 0 ] && pass "b2 loop test" || fail "b2 loop test exit $rc (see $RUN/loop.log)"
+else
+    fail "b2 loop test build (see $OUT/b04b_loop_build.log)"
+fi
 
 [ "$rc_s" -eq 0 ] && pass "scenario S ran" || fail "scenario S exit $rc_s (see $RUN/s.log)"
 [ "$rc_r" -eq 0 ] && pass "scenario R ran" || fail "scenario R exit $rc_r (see $RUN/r.log)"

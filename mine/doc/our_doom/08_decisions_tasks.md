@@ -81,19 +81,19 @@
 | B01 Master與fork | B | TODO | 待建立 |
 | B02 Worker與epoll | B | TODO | 待建立 |
 | B03 IPC與路由 | B | TODO | 含IPC傳輸／格式／佇列及Worker回覆／模板填session／self與CRC；待實作 |
-| B04 真房間接線 | C | TODO | 主責移交C，B審查；d_room.*的IPC分派、遊戲DTO轉換與回覆／快照模板；依賴B02／B03／C03／C08，待實作 |
+| B04 真房間接線 | C | ACTIVE | 主責C，B審查IPC。B04a轉接層隨PR #31合併（`337df9d`，2026-12-17），B04a smoke PASS；B04b b1（引擎初始化、開戰出生、比賽中移除、tick計時、`-iwad`）PR #35合併（`140065d`，2026-12-18），D、B核准，smoke 30項PASS；C主責決定在主責導讀前先合併、報告後補（PR留言說明）；b2（4條資料通道、每tick收送，`d_room_loop.c`）迴圈測試374項、突變18／18，送PR審查；b3與B04c BLOCKED：待B的控制API、`child_main`呼叫點、Makefile與Worker。見[B04紀錄](plans/C/tasks/B04.md)；主責導讀尚未進行（DONE 前需向組員說明） |
 | B05 心跳與背壓 | B | TODO | 待建立 |
 | B06 安全關閉 | B | TODO | 待建立 |
 | B07 Worker故障 | B | TODO | 待建立 |
-| C01 headless原型 | C | ACTIVE | 分支c；`i_headless.c`、`d_main.c`的`DOOM_HEADLESS`分流與`tests/c01_headless_smoke.sh`；2026-12-09於WSL Ubuntu 26.04／gcc 15.2實測：ldd無X11、無DISPLAY載入E1M1、350 tic平均35.00 Hz、原linuxxdoom仍可建置（需`-std=gnu89`）。暫用printf待A03 n_log；過渡建置待B加入server target；待主責導讀與非作者review |
-| C02 固定世界 | C | TODO | 待建立 |
-| C03 房間狀態機 | C | TODO | 待建立 |
-| C04 百人資料與生成 | C | ACTIVE | 2026-12-09完成原始碼盤點（[12_c04_player_limit_audit.md](plans/C/12_c04_player_limit_audit.md)），程式尚未修改；上限策略待B、D確認 |
-| C05 移動與碰撞 | C | TODO | 待建立 |
-| C06 射擊與生命週期 | C | TODO | 待建立 |
-| C07 百人出生 | C | TODO | 待建立 |
-| C08 快照與事件 | C | TODO | 待建立 |
-| C09 模擬效能 | C | TODO | 待建立 |
+| C01 headless原型 | C | REVIEW | 程式`4c8380a`隨PR #1合併（`7f16076`，2026-12-10），GitHub上沒有該PR的審查紀錄；`i_headless.c`、`d_main.c`的`DOOM_HEADLESS`分流；2026-12-09實測無X11載入E1M1、350 tic平均35.00 Hz；2026-12-17回歸 C01 smoke 7項PASS。暫用printf，待Room程序接n_log。見[C01紀錄](plans/C/tasks/C01.md)；主責導讀尚未進行（DONE 前需向組員說明） |
+| C02 固定世界 | C | REVIEW | PR #27合併（`cc347ec`，2026-12-17），D、B核准；E1M1固定規則（只留玩家、門開啟、地形不傷人）與T16地圖摘要；C02 smoke 11項PASS。見[C02紀錄](plans/C/tasks/C02.md)；主責導讀尚未進行（DONE 前需向組員說明） |
+| C03 房間狀態機 | C | REVIEW | PR #24合併（`bb7b66a`，2026-12-16），B核准；Room狀態機、slot、READY與倒數；C03 smoke PASS。見[C03紀錄](plans/C/tasks/C03.md)；主責導讀尚未進行（DONE 前需向組員說明） |
+| C04 百人資料與生成 | C | REVIEW | PR #12合併（`3c79b03`，2026-12-15），D、B核准：全域`MAXPLAYERS=100`、安全出生與顏色；修正PR #26合併（`b674f6b`，2026-12-16），D、B核准。C04 smoke 13項、demo相容14項PASS。原始碼盤點見[12_c04_player_limit_audit.md](plans/C/12_c04_player_limit_audit.md)，紀錄見[C04紀錄](plans/C/tasks/C04.md)；主責導讀演練停在第2段，尚未完成 |
+| C05 移動與碰撞 | C | REVIEW | 隨PR #31合併（`337df9d`，2026-12-17），D、A、B核准；INPUT轉tic指令（turn只用一次、250 ms後歸零）、碰撞、死者status 1；C05 smoke 22項PASS。見[C05紀錄](plans/C/tasks/C05.md)；主責導讀尚未進行（DONE 前需向組員說明） |
+| C06 射擊與生命週期 | C | REVIEW | 隨PR #31合併（`337df9d`），D、A、B核准；手槍、無限彈藥、死亡3秒後重生、沒有安全位置就等待、`lifeid`，並修正原版傳送霧角度溢位；C06 smoke 25項PASS。見[C06紀錄](plans/C/tasks/C06.md)；主責導讀尚未進行（DONE 前需向組員說明） |
+| C07 百人出生 | C | REVIEW | 隨PR #31合併（`337df9d`），D、A、B核准；E1M1中央大房間236個出生點（間距64）、開局不重疊、重生改用出生點表、屍體上限32；C07 smoke 16項PASS。見[C07紀錄](plans/C/tasks/C07.md)；主責導讀尚未進行（DONE 前需向組員說明） |
+| C08 快照與事件 | C | REVIEW | C08a隨PR #31合併（`337df9d`），D、A、B核准：40 byte快照紀錄、HIT／KILL／RESPAWN事件（256筆佇列）、10 Hz；C08 smoke 23項PASS。實際送出在B04b b2（本機完成）。C08b（Room Logging）BLOCKED：待Room程序的logger（B04b b3）。見[C08紀錄](plans/C/tasks/C08.md)；主責導讀尚未進行（DONE 前需向組員說明） |
+| C09 模擬效能 | C | REVIEW | C09a隨PR #31合併（`337df9d`），D、A、B核准：A05 bot接headless引擎，100人35.00 Hz、每tic p99 0.494 ms（預算28.57 ms）、5分鐘記憶體不持續上升、不需修正；量測環境為筆電WSL2、headless、不含網路。C09b（真Room程序重量）待B04b b3與B04c。見[C09紀錄](plans/C/tasks/C09.md)；主責導讀尚未進行（DONE 前需向組員說明） |
 | D01 圖形原型 | D | REVIEW | 分支d（基準`6771953`，實作commit `912f77d`）；只改`d_net.c`／`d_net.h`並新增`tests/d01_fakesnap_smoke.sh`，未動`d_main.c`／`g_game.c`／`doomdef.h`／Makefile。`-fakesnap`以內建假快照來源（測試替身，非Server）驅動兩名玩家，分流點在`D_CheckNetGame`、`TryRunTics`、`NetUpdate`，不呼叫`G_Ticker`／`P_Ticker`。2026-12-10於WSL2 Ubuntu 26.04／gcc 15.2／Xephyr 8-bit以`make CC="gcc -std=gnu17 -fpermissive"`實測smoke全數PASS：350 tic套用100份快照、`leveltime=0`、`netgame=0`、舊P2P收送0、鏈結錯誤0、life_id重生1次；非法快照19份整份拒絕；單機標題與`-warp 1 1`可啟動。同日主責D手動執行`-fakesnap -3`：方向鍵轉向與前後移動正常，看到玩家1移動、死亡、重生，HUD血量隨快照更新。待辦：約30次執行中出現2次未重現的卡住（其一與`xwd -icmap`同時）；`-timedemo demo1`在未修改基準版即因demo版本不符而segfault，T17改用啟動存活檢查；`d_net.h`新增的`d_snapshot_t`待C共審、待A01後對齊B的DTO；位置helper暫用既有`P_UnsetThingPosition`／`P_SetThingPosition`待C確認；待主責導讀與非作者review |
 | D02 執行緒與佇列 | D | TODO | 待建立 |
 | D03 握手與輸入 | D | TODO | 待建立 |
