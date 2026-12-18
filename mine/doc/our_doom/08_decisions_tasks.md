@@ -28,6 +28,7 @@
 | ADR22 | 同一game tick前收到多筆有效INPUT時只套用最新一筆turn | 使用者確認；被取代INPUT的turn不累加、不延後補算，每個input_seq最多套用一次並記錄被取代數量；A／C／D依同一語意實作與測試 |
 | ADR23 | 固定地圖一致性採方案A，不新增ruleset／geometry digest欄位 | 使用者確認；正式展示使用同一已驗證commit、WAD SHA-256及WELCOME episode／map，C與D以T16比較套用固定規則後的地圖摘要。這是整合驗證，不宣稱握手能自動拒絕任意不同build |
 | ADR24 | 採用人員核准的 Agent 試行流程 | 2026-12-11 組長核准 B 主責的 [I01 導入批次](plans/B/tasks/I01.md)直接在本機 `main-dev` 提交。日常任務仍依 ADR21 使用固定角色分支，B 主責原 Makefile 與共用網路庫，A 主責 loadgen 與 1＋99 啟動。採行規則以[協作流程](07_ai_collaboration.md)和[規劃索引](plans/README.md)為準。團隊審查與實際試行待完成，遠端發布由人員另外安排。 |
+| ADR25 | Room 可要求 Worker 送完 ERROR 再關線 | 2026-12-13 B 核准補入規格，依 C 在 [PR #16](https://github.com/AndyGodManofRed/doom_network/pull/16#issuecomment-7671899115) 的建議使用內部 `TO_CLIENT` 旗標。新連線在倒數或比賽中加入也使用此路徑。B03 負責 IPC／Worker，C 在 B04 接入 Room 回覆。詳見 [B03 任務紀錄](plans/B/tasks/B03.md) |
 
 工程選擇是目前可實作的共同基線，不表示使用者逐項指定。I01 review若要變更，記錄新決策、理由、受影響任務與驗收；不要只改某一支AI的prompt。
 
@@ -51,7 +52,7 @@
 | RUNNING中玩家斷線後的房間行為 | 全員，C03前 | 確認其他玩家繼續、不補入，或改成結束／回LOBBY／允許補入 |
 | 多Worker的accept分配機制 | B、A，B01/B02前 | 在共享listen＋EPOLLEXCLUSIVE、SO_REUSEPORT、Master傳FD或Linux spike後選擇間定案 |
 | Master與子程序的啟動回報／控制通道 | B、C，B01控制介面凍結前 | 確認獨立控制FD的READY／FATAL格式與啟動逾時；STOP提案帶原因及同機monotonic排空期限。核對控制與資料EOF先後 |
-| IPC佇列的byte上限與最大record可送性 | B、C，B03前 | 除每方向256則外，以Linux spike決定byte cap；驗證65,556-byte `SOCK_SEQPACKET` record、socket buffer與`EMSGSIZE`行為後記錄ADR |
+| IPC佇列的byte上限與最大record可送性 | B、C，B03前 | 已完成 Linux spike，擬採每方向 256 則／256 KiB；量測與邊界案例見 [B03 任務紀錄](plans/B/tasks/B03.md)。C 核對後由 B 核准通道契約，正式 API 的真 socket 驗收已隨 [#32](https://github.com/AndyGodManofRed/doom_network/pull/32) 合併；真 Room 接線待 B04 |
 | A01快照`pose_frame`對照 | B、C、D，A01介面凍結前 | 審protocol v1提案的合法序號、C匯出及D呈現，核對固定bytes與非法端點 |
 | B04加入取消、IPC EOF／queue-full隔離 | C、B，B03／B04 IPC介面凍結前 | 核對完整route、`CLIENT_GONE(session=0)`、FIFO及延遲WELCOME，確認可靠通知滿載時由EOF清理 |
 | B05限流與2秒request timeout | B提出，A／D審Client，C審Room，B05前 | 確認總frame／byte額度、PING、INPUT滾動上限、兩個IPC方向的無進展條件及Client的2秒請求表 |
@@ -118,3 +119,11 @@
 已依ADR20確認Logging仍由B實作與測試，將B04的Room端IPC接線與遊戲DTO轉換移交C；分工表已列出四人的Logging接入責任，並同步架構、依賴、測試與理解範圍。這是責任調整，不代表工作量已實測平衡；所有功能任務仍為TODO。
 
 已依ADR21加入固定分支、Agent人工確認及PR合併門檻，同步AGENTS、協作流程與PR範本。本批文件採使用者授權的main初始化提交／推送流程，實際commit與遠端結果以Git紀錄為準；前述「未commit／push」描述先前規劃修訂當時的狀態。其餘分支、遠端Issue／PR、branch protection與CI尚未建立，不宣稱功能任務已完成。
+
+## #30 決議補記（2026-12-17）
+
+- B 獲授權核准 B03 這一批傳輸契約，以 C 確認 Room 端行為為前提。首批限正式 IPC 資料通道與真 socket 驗收。每方向最多 256 則、256 KiB，允許恰好填滿；可靠訊息無法入列時同步回報 FULL，只替換可替換且未送出的快照。[C 的確認條件](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7789058633) `ipc_channel_recv` 以通道設定核對 Worker ID，不符回 `IPC_INVALID`。[接線確認](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7796934608)
+- Worker 完整送出 LEAVE_ACK 後關閉該玩家 TCP；沿用 ADR25 的 ERROR 旗標契約。Room 運行中沿用 FATAL，加專用原因碼；控制 EOF 與子程序退出作為備援。C 確認 B04b 負責運行中角色清除，C08 後續快照省略離線者。STOP 的 12-byte Body 用同機 CLOCK_MONOTONIC 絕對排空期限，解析、測資、FATAL 原因碼及重複通知收尾留待 B06。[C 確認](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7797454130)
+- 依訊息用途分別定義期限，細節與公開協定修訂待 A、C、D 核對。圖形斷線提示移到[後續工作](future_work.md)。只有完整 1＋99 通過驗收才安排現場聯機展示。相關任務指派與正式狀態維持原有紀錄。[六項回覆與驗收](plans/B/cross_team_integration.md)
+- 固定 E1M1 的 C08 環境傷害採方案 2。A 沿用跳過錯過的 INPUT 時槽，B05 將 100 bot 正常負載與卡頓尖峰分項驗收。測試參數和正式 Worker 門檻待 B05 定稿。[C08 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7798047407) · [B05 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7800696191)
+- 本階段 `--wad` 只接受引擎認得的標準 IWAD 檔名，不支援任意檔名；WAD 可放在其他目錄但須有效。Server 設定、握手 SHA-256 與 Room 實際載入須為同一檔。B 在 Server 讀設定時檢查檔名與可讀性，C 以 `-iwad` 載入同一路徑並計算 SHA-256，初始化失敗依 B01 約定回 FATAL，`I_Error` 直接結束時以控制 EOF 為備援。T16 沿用 D 現有選檔流程，依內容判斷 `gamemode` 與 Client 指定 WAD 路徑列入後續工作。B 決定，待 C 在 #30 確認。[C 的提問](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7809510631) · [WAD 選檔與啟動失敗](plans/B/cross_team_integration.md)

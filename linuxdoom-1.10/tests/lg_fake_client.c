@@ -30,8 +30,14 @@ int main(int argc, char **argv)
     printf("fake client:");
     for (int i = 1; i < argc; i++)
         printf(" %s", argv[i]);
-    printf(" DISPLAY=%s DNET_RUN_ID=%s\n", getenv("DISPLAY") ? getenv("DISPLAY") : "",
-           getenv("DNET_RUN_ID") ? getenv("DNET_RUN_ID") : "");
+    printf(" DISPLAY=%s DNET_RUN_ID=%s DNET_LOG_ROOT=%s\n",
+           getenv("DISPLAY") ? getenv("DISPLAY") : "",
+           getenv("DNET_RUN_ID") ? getenv("DNET_RUN_ID") : "",
+           getenv("DNET_LOG_ROOT") ? getenv("DNET_LOG_ROOT") : "");
+    char in[256];                       /* where fd 0 points (launcher check) */
+    ssize_t n = readlink("/proc/self/fd/0", in, sizeof in - 1);
+    in[n > 0 ? n : 0] = '\0';
+    printf("fake_stdin=%s\n", in);
 
     if (env_num("FAKE_IGNORE_TERM", 0))
         signal(SIGTERM, SIG_IGN);

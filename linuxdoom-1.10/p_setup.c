@@ -27,9 +27,12 @@ rcsid[] = "$Id: p_setup.c,v 1.5 1997/02/03 22:45:12 b1 Exp $";
 
 
 #include <math.h>
+#include <stdio.h>
+#include <stdint.h>
 
 #include "z_zone.h"
 
+#include "m_argv.h"
 #include "m_swap.h"
 #include "m_bbox.h"
 
@@ -111,6 +114,12 @@ byte*		rejectmatrix;
 mapthing_t	deathmatchstarts[MAX_DEATHMATCH_STARTS];
 mapthing_t*	deathmatch_p;
 mapthing_t	playerstarts[MAXPLAYERS];
+
+// C02: the current level was loaded with the fixed network rules.
+boolean		fixedlevel;
+
+// C02: door sectors P_ApplyFixedRules opened in the current level.
+static int	fixeddoors;
 
 
 
@@ -578,6 +587,177 @@ void P_GroupLines (void)
 
 
 //
+// P_ApplyFixedRules (task C02)
+//  Fixed map rules for the network game, run once per level after
+//  P_SpawnSpecials (light effects and scrolling walls already exist).
+//  1. Every manual door (the "press use to open" kinds) is set to the
+//     height EV_VerticalDoor opens it to: lowest surrounding ceiling
+//     minus 4. E1M1's four door sectors do not touch each other, so the
+//     order they are opened in does not change the result there.
+//  2. Every line special except 48 (scrolling wall, only visual) is
+//     cleared: no switches, lifts, walk-over triggers, exits, teleports.
+//  3. Every sector special still set is cleared. Light effects cleared
+//     their own when P_SpawnSpecials spawned them; what is left is
+//     damage floors, secrets and the E1M8 exit floor.
+//  4. The -timer / -avg level timer is switched off: no level exit.
+//  Returns the number of door sectors whose ceiling it moved.
+//
+static int P_ApplyFixedRules (void)
+{
+    int		i;
+    int		opened = 0;
+    line_t*	line;
+    sector_t*	sec;
+    fixed_t	top;
+
+    for (i=0, line=lines ; i<numlines ; i++, line++)
+    {
+	switch (line->special)
+	{
+	  case 1: case 26: case 27: case 28:	// DR: open, wait, close
+	  case 31: case 32: case 33: case 34:	// D1: open, stay open
+	  case 117: case 118:			// blazing DR / D1
+	    if (line->sidenum[1] == -1)
+		break;				// one-sided: not a door
+	    sec = sides[line->sidenum[1]].sector;
+	    top = P_FindLowestCeilingSurrounding (sec);
+	    if (top == MAXINT)
+		break;				// nothing to open up to
+	    top -= 4*FRACUNIT;
+	    // A door with two door lines is seen twice; count it once.
+	    if (sec->ceilingheight != top)
+	    {
+		sec->ceilingheight = top;
+		opened++;
+	    }
+	    break;
+	}
+	if (line->special != 48)
+	    line->special = 0;
+    }
+
+    for (i=0, sec=sectors ; i<numsectors ; i++, sec++)
+	sec->special = 0;
+
+    levelTimer = false;
+    return opened;
+}
+
+
+//
+// P_HashInt
+//  32-bit FNV-1a, fed the four bytes of value lowest byte first, so the
+//  result is the same on any host. Negative values wrap to uint32_t.
+//
+static uint32_t P_HashInt (uint32_t hash, int value)
+{
+    uint32_t	v = (uint32_t)value;
+    int		i;
+
+    for (i=0 ; i<4 ; i++)
+    {
+	hash ^= (v >> (8*i)) & 0xff;
+	hash *= 16777619u;
+    }
+    return hash;
+}
+
+
+//
+// P_PrintMapSummary (task C02, test T16)
+//  -mapsummary prints the state the level is in right after loading
+//  (and after the fixed rules, if on). The Room and the graphical client
+//  must print exactly the same lines for the same map. The hash covers:
+//   episode, map;
+//   numvertexes, then x, y of every vertex;
+//   numsectors, then floor, ceiling, special, tag of every sector;
+//   numsides, then the sector number of every side;
+//   numlines, then v1, v2, flags without ML_MAPPED (the automap sets it
+//     during play), special, tag, front side, back side of every line;
+//   type, x, y of every non-player map object, then their count.
+//  Light levels and texture offsets are left out: they change every tic.
+//  Then one MAPSECTOR line per sector, heights in map units.
+//
+static void P_PrintMapSummary (int episode, int map, char* lumpname)
+{
+    uint32_t	hash = 2166136261u;
+    int		linespecials = 0;
+    int		sectorspecials = 0;
+    int		things = 0;
+    int		i;
+    vertex_t*	v;
+    sector_t*	sec;
+    line_t*	line;
+    thinker_t*	th;
+    mobj_t*	mo;
+
+    hash = P_HashInt (hash, episode);
+    hash = P_HashInt (hash, map);
+
+    hash = P_HashInt (hash, numvertexes);
+    for (i=0, v=vertexes ; i<numvertexes ; i++, v++)
+    {
+	hash = P_HashInt (hash, v->x);
+	hash = P_HashInt (hash, v->y);
+    }
+
+    hash = P_HashInt (hash, numsectors);
+    for (i=0, sec=sectors ; i<numsectors ; i++, sec++)
+    {
+	hash = P_HashInt (hash, sec->floorheight);
+	hash = P_HashInt (hash, sec->ceilingheight);
+	hash = P_HashInt (hash, sec->special);
+	hash = P_HashInt (hash, sec->tag);
+	if (sec->special)
+	    sectorspecials++;
+    }
+
+    hash = P_HashInt (hash, numsides);
+    for (i=0 ; i<numsides ; i++)
+	hash = P_HashInt (hash, sides[i].sector - sectors);
+
+    hash = P_HashInt (hash, numlines);
+    for (i=0, line=lines ; i<numlines ; i++, line++)
+    {
+	hash = P_HashInt (hash, line->v1 - vertexes);
+	hash = P_HashInt (hash, line->v2 - vertexes);
+	hash = P_HashInt (hash, line->flags & ~ML_MAPPED);
+	hash = P_HashInt (hash, line->special);
+	hash = P_HashInt (hash, line->tag);
+	hash = P_HashInt (hash, line->sidenum[0]);
+	hash = P_HashInt (hash, line->sidenum[1]);
+	if (line->special)
+	    linespecials++;
+    }
+
+    for (th=thinkercap.next ; th!=&thinkercap ; th=th->next)
+    {
+	if (th->function.acp1 != (actionf_p1)P_MobjThinker)
+	    continue;
+	mo = (mobj_t *)th;
+	if (mo->player)
+	    continue;
+	hash = P_HashInt (hash, mo->type);
+	hash = P_HashInt (hash, mo->x);
+	hash = P_HashInt (hash, mo->y);
+	things++;
+    }
+    hash = P_HashInt (hash, things);
+
+    printf ("MAPSUMMARY v1 map=%s fixedrules=%d vertexes=%d linedefs=%d"
+	    " sidedefs=%d sectors=%d doors_opened=%d line_specials=%d"
+	    " sector_specials=%d things=%d hash=%08x\n",
+	    lumpname, fixedlevel, numvertexes, numlines, numsides,
+	    numsectors, fixeddoors, linespecials, sectorspecials, things,
+	    (unsigned)hash);
+    for (i=0, sec=sectors ; i<numsectors ; i++, sec++)
+	printf ("MAPSECTOR %d floor=%d ceiling=%d special=%d\n",
+		i, sec->floorheight >> FRACBITS,
+		sec->ceilingheight >> FRACBITS, sec->special);
+}
+
+
+//
 // P_SetupLevel
 //
 void
@@ -661,6 +841,13 @@ P_SetupLevel
 
     bodyqueslot = 0;
     deathmatch_p = deathmatchstarts;
+    // C02: decide this level's rules once, before any thing spawns.
+    // A demo that goes on to its next level keeps the original rules.
+    fixedlevel = fixedrules && !demoplayback;
+    // C07: the Room rules spawn players on their own spot table. Build
+    // it while no body is in the level, so no player blocks a spot.
+    if (fixedlevel)
+	G_BuildSpawnSpots (episode, map);
     P_LoadThings (lumpnum+ML_THINGS);
     
     // if deathmatch, randomly spawn the active players
@@ -681,6 +868,11 @@ P_SetupLevel
     // set up world state
     P_SpawnSpecials ();
 	
+    // C02: fixed network rules, then the T16 map summary if asked for.
+    fixeddoors = fixedlevel ? P_ApplyFixedRules () : 0;
+    if (M_CheckParm ("-mapsummary"))
+	P_PrintMapSummary (episode, map, lumpname);
+
     // build subsector connect matrix
     //	UNUSED P_ConnectSubsectors ();
 

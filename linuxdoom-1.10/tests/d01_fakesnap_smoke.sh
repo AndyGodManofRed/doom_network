@@ -16,14 +16,17 @@
 #   linuxdoom-1.10/tests/d01_fakesnap_smoke.sh
 # Environment:
 #   D01_DISPLAY  X display to use            (default :3)
-#   D01_CC       compiler passed to make     (default "gcc -std=gnu17 -fpermissive")
+#   D01_CC       compiler passed to make     (default: none, plain "make")
 
 set -u
 
 DOOMDIR="$(cd "$(dirname "$0")/.." && pwd)"   # linuxdoom-1.10
 REPO="$(cd "$DOOMDIR/.." && pwd)"
 DISP="${D01_DISPLAY:-:3}"
-CC_CMD="${D01_CC:-gcc -std=gnu17 -fpermissive}"
+CC_CMD="${D01_CC:-}"
+# The Makefile sets the C standard and -pthread itself; CC is only
+# overridden when D01_CC asks for it.
+build() { if [ -n "$CC_CMD" ]; then make CC="$CC_CMD"; else make; fi; }
 BIN="$DOOMDIR/linux/linuxxdoom"
 OUT="$REPO/artifacts/d01-$(date +%Y%m%d-%H%M%S)"
 
@@ -45,7 +48,7 @@ if ! xdpyinfo -display "$DISP" 2>/dev/null | grep -q 'depth of root window: *8 p
 fi
 
 echo "== 1. build"
-if make CC="$CC_CMD" >"$OUT/build.log" 2>&1 && [ -x "$BIN" ]; then
+if build >"$OUT/build.log" 2>&1 && [ -x "$BIN" ]; then
     pass "make produced linux/linuxxdoom"
 else
     fail "make failed (see $OUT/build.log)"; exit 1

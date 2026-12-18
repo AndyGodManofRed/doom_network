@@ -1,9 +1,11 @@
 /*
  * a05_bot_unit.c - unit test for n_lgbot (A05).
  * A tiny world: only the bot's own angle moves, by its turn output.
+ * The arena tests also move the bot (walk() below).
  */
 #include "../n_lgbot.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -52,6 +54,43 @@ static int run(lgb_t *b, int ticks, int turn, int *first)
         }
     }
     return fired;
+}
+
+/* Bot alone at (x, y) facing `angle`; walk for `ticks` with the fake
+ * room's movement (0.35 units per forward step). Stats over the last
+ * `last` ticks: max and mean distance from (0, 0). */
+static void walk(lgb_t *b, double x, double y, uint32_t angle, int ticks, int last,
+                 double *max_d, double *mean_d)
+{
+    lgp_input_t in;
+    memset(&snap, 0, sizeof snap);
+    put(0, 0, 1, x, y, angle);
+    *max_d = *mean_d = 0;
+    for (int t = 0; t < ticks; t++) {
+        lgb_think(b, &snap, &in);
+        lgp_player_t *p = &snap.players[0];
+        p->angle += (uint32_t)((int32_t)in.turn * 65536);
+        double a = p->angle / 4294967296.0 * 2 * M_PI;
+        x += 0.35 * (in.forward * cos(a) + in.strafe * sin(a));
+        y += 0.35 * (in.forward * sin(a) - in.strafe * cos(a));
+        p->x = (int32_t)(x * 65536);
+        p->y = (int32_t)(y * 65536);
+        snap.server_tick++;
+        if (t >= ticks - last) {
+            double d = hypot(x, y);
+            if (d > *max_d) *max_d = d;
+            *mean_d += d / last;
+        }
+    }
+}
+
+static unsigned seed_for(int roamer)
+{
+    lgb_t b;
+    unsigned seed = 1;
+    for (lgb_init(&b, seed); b.roamer != roamer; lgb_init(&b, ++seed))
+        ;
+    return seed;
 }
 
 int main(void)
@@ -172,6 +211,40 @@ int main(void)
              && i1.turn == i2.turn && i1.buttons == i2.buttons;
     }
     CHECK(same);
+
+    printf("== arena: a fighter walks back in and stays near it\n");
+    double max_d, mean_d;
+    lgb_init(&b, seed_for(0));
+    lgb_set_arena(&b, 0, 0, 500);
+    walk(&b, 2000, 0, 0, 35 * 30, 35 * 20, &max_d, &mean_d);   /* starts out, faces away */
+    printf("   last 20 s: max %.0f, mean %.0f from the center (radius 500)\n", max_d, mean_d);
+    CHECK(mean_d < 500);
+    CHECK(max_d < 500 + 400);                   /* overshoot only while turning back */
+
+    printf("== arena: respawned outside, heads back after the spawn wait\n");
+    lgb_init(&b, seed_for(0));
+    lgb_set_arena(&b, 0, 0, 500);
+    walk(&b, 3000, 0, 0, 25, 0, &max_d, &mean_d);   /* past the spawn wait: heading in */
+    snap.players[0].life_id = 2;                    /* died, respawned outside */
+    snap.players[0].angle = 0;                      /* facing away from the center */
+    run(&b, 22, 0, &first);                         /* spawn wait is 10..20 ticks */
+    CHECK(uabs32((int32_t)(b.heading - 0x80000000u)) < 0x01000000u);   /* west, to (0,0) */
+
+    printf("== arena: no arena, the same fighter walks off\n");
+    lgb_init(&b, seed_for(0));
+    walk(&b, 2000, 0, 0, 35 * 30, 35 * 20, &max_d, &mean_d);
+    printf("   last 20 s: mean %.0f from the center\n", mean_d);
+    CHECK(mean_d > 1000);
+
+    printf("== arena: a roamer ignores it\n");
+    lgb_init(&b1, seed_for(1));
+    lgb_init(&b2, seed_for(1));
+    lgb_set_arena(&b2, 0, 0, 500);
+    CHECK(!b2.has_arena);
+    double m1, m2;
+    walk(&b1, 2000, 0, 0, 35 * 30, 35 * 20, &max_d, &m1);
+    walk(&b2, 2000, 0, 0, 35 * 30, 35 * 20, &max_d, &m2);
+    CHECK(m1 == m2);                            /* same path with or without */
 
     printf(fails ? "\nA05 bot unit: %d FAILED\n" : "\nA05 bot unit: ALL PASS\n", fails);
     return fails ? 1 : 0;

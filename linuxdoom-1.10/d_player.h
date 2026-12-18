@@ -163,6 +163,11 @@ typedef struct player_s
     // True if secret level has been done.
     boolean		didsecret;	
 
+    // C06 (Room rules): tics since this player died, and how many
+    // times the player has respawned in this level (life_id).
+    int			deadtics;
+    int			lifeid;
+
 } player_t;
 
 
@@ -179,7 +184,7 @@ typedef struct
     int		sitems;
     int		ssecret;
     int		stime; 
-    int		frags[4];
+    int		frags[MAXPLAYERS];	// C04: was 4; wi_stuff.c reads MAXPLAYERS
     int		score;	// current score on entry, modified on return
   
 } wbplayerstruct_t;

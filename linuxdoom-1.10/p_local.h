@@ -114,6 +114,7 @@ P_SpawnMobj
   mobjtype_t	type );
 
 void 	P_RemoveMobj (mobj_t* th);
+void	P_SpawnPlayerAt (int playernum, mapthing_t* spot);
 boolean	P_SetMobjState (mobj_t* mobj, statenum_t state);
 void 	P_MobjThinker (mobj_t* mobj);
 
@@ -251,6 +252,17 @@ extern int		bmapheight;	// in mapblocks
 extern fixed_t		bmaporgx;
 extern fixed_t		bmaporgy;	// origin of block map
 extern mobj_t**		blocklinks;	// for thing chains
+
+// C02: the current level was loaded with fixedrules (P_SetupLevel
+// decides once per level; P_SpawnMapThing reads it).
+extern boolean		fixedlevel;
+
+// C06: under the Room rules (fixedlevel) a dead player respawns by
+// itself this many tics after dying (01: 3 seconds).
+#define ROOM_RESPAWN_TICS	(3*TICRATE)
+
+// C08: P_DamageMobj reports a player's lost health as a COMBAT_EVENT.
+void G_RoomDamageEvent (mobj_t* source, mobj_t* target, int lost);
 
 
 

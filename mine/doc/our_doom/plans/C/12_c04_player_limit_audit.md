@@ -30,7 +30,7 @@
 | 9 | `st_stuff.c:1170` | 狀態列背景讀取 `STFB<consoleplayer>`，WAD 只有 `STFB0` 到 `STFB3` | Client 的玩家編號 ≥ 4 時，啟動就 `I_Error`。Server 的 consoleplayer 是 0，不受影響 |
 | 10 | `am_map.c:1244`、`1275` | 自動地圖顏色陣列 `their_colors` 只有 4 個，以最多 `MAXPLAYERS` 的索引讀取 | 越界讀取 |
 | 11 | `hu_stuff.c:79`、`559` | `player_names` 只有 4 個，聊天訊息以 `player_names[i]` 讀取 | 越界；新模式停用聊天，但仍要確保不會觸發 |
-| 12 | `wi_stuff.c:1698-1702` | 過關畫面載入 `STPB%d`、`WIBP%d` 共 `MAXPLAYERS` 張，WAD 只有 4 張 | 進入過關畫面時當掉；新模式不過關 |
+| 12 | `wi_stuff.c:1698-1702` | 過關畫面載入 `STPB%d`、`WIBP%d` 共 `MAXPLAYERS` 張，WAD 只有 4 張 | 進入過關畫面時當掉；新模式不過關。補註（2026-12-12）：改成 `MAXPLAYERS=100` 後，舊單機過關也會觸發（D 於 PR #9 實測，C04 以 headless 重現為 `STPB4 not found`）。C04 依 D 的條件把載入與釋放迴圈限制在前 4 張；過關畫面畫出 4 名以上玩家仍會越界，由 C02 停用出口 |
 | 13 | `r_things.h:31` | `MAXVISSPRITES 128` | 100 人加屍體可能超過，屬於 D05 |
 
 ## 三、看似可疑但確認無問題
@@ -42,7 +42,7 @@
 ## 四、不屬於 C04 範圍
 
 - 舊 P2P 網路：`d_net.h:45` 的 `MAXNETNODES 8`、`doomdata_t` 中 1 byte 的玩家欄位，以及 `d_net.c`／`i_net.c` 的 lockstep 流程。新模式繞過這些程式（Server 見 C01 的 `D_HeadlessLoop`，Client 由 D02 處理）。
-- 存檔與 demo 格式：依 ADR11，新模式不保留相容。
+- 存檔與 demo 格式：依 ADR11，新模式不保留相容。補註（2026-12-13）：B 在 PR #12 指出 `MAXPLAYERS=100` 也改到舊單機路徑的 demo 格式。C04 修復第 1 輪讓 demo 檔頭維持 4 個玩家旗標，並把上一節 `lastlook` 的初始值改回 0–3；存檔格式仍未處理，見 [C04 任務檔](tasks/C04.md)。
 
 ## 建議的上限策略（待 C、B、D 共同決定）
 

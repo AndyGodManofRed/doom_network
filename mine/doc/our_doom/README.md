@@ -22,6 +22,7 @@
 | [Server Client 與模擬分工邊界](10_team_boundaries.md) | 兩人Server、一人原DOOM Client、一人模擬與1＋99啟動；如何分開開發與交付 |
 | [Logging設計與驗收](11_logging.md) | 共用logger、事件欄位、程序／執行緒輸出、有界佇列、輪替、故障與壓測證據 |
 | [角色與任務規劃索引](plans/README.md) | 依現任主責查路線圖、個別任務與計畫範本；包括 B 的 Server 基礎與共用介面規劃 |
+| [小組後續工作（Future Work）](future_work.md) | 查閱與補充小組的後續提案 |
 | [C04百人玩家上限盤點](plans/C/12_c04_player_limit_audit.md) | 從4人擴到100人時，原始碼哪些地方會越界或當掉、誰負責修正 |
 
 先讀 [現有 DOOM 入門](../old_doom/README.md)，再讀範圍、架構與自己負責的模組。四位成員都應讀協定與協作規則。

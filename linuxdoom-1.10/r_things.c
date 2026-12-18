@@ -325,13 +325,39 @@ void R_ClearSprites (void)
 //
 vissprite_t	overflowsprite;
 
+// D05: a full list used to drop sprites without a trace.
+static int	vissprite_framepeak;
+static int	vissprite_dropped;
+
 vissprite_t* R_NewVisSprite (void)
 {
+    int		used;
+
     if (vissprite_p == &vissprites[MAXVISSPRITES])
+    {
+	vissprite_dropped++;
 	return &overflowsprite;
+    }
     
     vissprite_p++;
+    used = vissprite_p - vissprites;
+    if (used > vissprite_framepeak)
+	vissprite_framepeak = used;
     return vissprite_p-1;
+}
+
+void
+R_VisSpriteStats
+( int*		limit,
+  int*		framepeak,
+  int*		dropped )
+{
+    if (limit)
+	*limit = MAXVISSPRITES;
+    if (framepeak)
+	*framepeak = vissprite_framepeak;
+    if (dropped)
+	*dropped = vissprite_dropped;
 }
 
 

@@ -224,6 +224,17 @@ void P_DeathThink (player_t* player)
 	player->damagecount--;
 	
 
+    // C06: under the Room rules nobody presses use (C05 never sets
+    // BT_USE): the player is reborn 3 s after dying. If G_DoReborn
+    // finds no free start it sets PST_DEAD again, so this asks again
+    // on the next tic.
+    if (fixedlevel)
+    {
+	if (++player->deadtics >= ROOM_RESPAWN_TICS)
+	    player->playerstate = PST_REBORN;
+	return;
+    }
+
     if (player->cmd.buttons & BT_USE)
 	player->playerstate = PST_REBORN;
 }

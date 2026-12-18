@@ -116,7 +116,7 @@ Body 長度必須恰等於 `16 + player_count * 40`；player_count 不超過 100
 | 0 站立 | 0 | `S_PLAY` |
 | 1 移動 | 0–3 | `S_PLAY_RUN1`至`S_PLAY_RUN4` |
 | 2 開火 | 0–1 | `S_PLAY_ATK1`、`S_PLAY_ATK2` |
-| 3 死亡 | 0–6 | `S_PLAY_DIE1`至`S_PLAY_DIE7` |
+| 3 死亡 | 0–6 | `S_PLAY_DIE1` 至 `S_PLAY_DIE7`。`S_PLAY_XDIE1` 至 `S_PLAY_XDIE9` 一律輸出 `pose_frame=6`，Client 顯示 `S_PLAY_DIE7`。 |
 
 C將引擎狀態轉成表內序號，B檢查組合，D用本地對照表呈現。引擎狀態名稱只供對照，wire欄位維持`u16`。黃金測資覆蓋各列上界及越界拒絕。
 
@@ -125,6 +125,8 @@ C將引擎狀態轉成表內序號，B檢查組合，D用本地對照表呈現�
 ## 戰鬥與控制 Body
 
 COMBAT_EVENT 固定 24 bytes：`event_id:u32, server_tick:u32, attacker:u16, victim:u16, victim_life_id:u32, damage:u16, health_after:u16, kind:u16, reserved:u16`。kind 為 1 命中、2 擊殺、3 重生；重生時 attacker 為 65,535，damage 為 0。命中回覆攻擊者與受害者，擊殺／重生可通知全房。沒命中不產生命中事件。世界最終狀態仍以 SNAPSHOT 為準。
+
+固定 E1M1 採方案 2。HIT 與 KILL 的 attacker 為有效玩家 ID（0–99），自傷時可等於 victim。C08 對無攻擊者的環境傷害記錄計數，並於編碼前略過該筆 HIT 或 KILL。血量與死亡狀態照常經 SNAPSHOT 同步，重生照常送 RESPAWN。[#30 決議](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7798047407)
 
 PING／PONG Body 是 `client_monotonic_ns:u64`，PONG 原樣回傳。只以同一 Client 時鐘算 RTT，不拿 Client 與 Server 的 monotonic timestamp 相減。每 2 秒送 PING；6 秒沒有有效 PONG 則 Client 判定失聯。Server 以最後有效 frame 為準，6 秒無有效 frame 就移除。
 
@@ -157,10 +159,10 @@ READY 只允許 JOINED／READY 狀態，重複 READY 可回 ACK；INPUT 僅在 R
 | 3 | BAD_CRC | 回 ERROR 後關閉，計數 |
 | 4 | BAD_STATE | 回 ERROR，不執行操作；持續違規可關閉 |
 | 5 | ROOM_FULL | LOBBY 已滿，回 ERROR 後關閉 |
-| 6 | MATCH_IN_PROGRESS | COUNTDOWN／RUNNING 拒絕新加入 |
-| 7 | WAD_MISMATCH | 拒絕加入並關閉 |
+| 6 | MATCH_IN_PROGRESS | 新連線在 COUNTDOWN／RUNNING 送 HELLO 時，回 ERROR 後關閉這條連線。維持既有玩家的連線及房間狀態 |
+| 7 | WAD_MISMATCH | 拒絕加入，回 ERROR 後關閉 |
 | 8 | INVALID_INPUT | 不合法數值／按鈕／sequence，拒絕 |
-| 9 | SESSION_MISMATCH | 拒絕並關閉 |
+| 9 | SESSION_MISMATCH | 拒絕該請求，回 ERROR 後關閉 |
 | 10 | RATE_LIMIT | 拒絕超額操作，持續超額則關閉 |
 | 11 | SERVER_BUSY | 有界佇列容量不足，不能先 ACK 再靜默遺失控制請求 |
 | 12 | UNKNOWN_OPCODE | 回 ERROR，不執行 |

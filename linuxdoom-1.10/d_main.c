@@ -83,6 +83,18 @@ static const char rcsid[] = "$Id: d_main.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 
 #include "d_main.h"
 
+#ifdef DOOM_HEADLESS
+// C05: the Room's INPUT rules, for the -headless_input test hook. It
+// comes after the DOOM headers: d_room.h brings in <stdbool.h>.
+#include "d_room.h"
+#include "n_proto.h"	// C08: the hook checks SNAPSHOT/COMBAT_EVENT bodies
+#include "g_game.h"	// again: C08's DTO functions need n_types.h
+#ifdef DOOM_HEADLESS_BOTS
+// C09: A05's bot, only in the profiling build (tests/c09_profile.sh)
+#include "n_lgbot.h"
+#endif
+#endif
+
 //
 // D-DoomLoop()
 // Not a globally visible function,
@@ -102,6 +114,7 @@ boolean		devparm;	// started game with -devparm
 boolean         nomonsters;	// checkparm of -nomonsters
 boolean         respawnparm;	// checkparm of -respawn
 boolean         fastparm;	// checkparm of -fast
+boolean         fixedrules;	// C02: checkparm of -fixedrules
 
 boolean         drone;
 
@@ -382,19 +395,1175 @@ static void D_SleepUntilNs (long long when)
 	;
 }
 
+//
+// D_HeadlessPlayerReport (task C04)
+//  One line the C04 smoke test checks after the level has loaded:
+//  in_game    players marked in the game
+//  spawned    of those, players that own a body (mo) pointing back at them
+//  bad_flags  bodies with flag bits other than MT_PLAYER's own + color
+//  bad_color  bodies whose color is not playernum & 3
+//  stacked    bodies on exactly the same x/y as a lower-numbered player
+//             (expected while C04 stacks on legal starts; C07 removes it)
+//
+static void D_HeadlessPlayerReport (void)
+{
+    int		in_game = 0, spawned = 0, bad_flags = 0;
+    int		bad_color = 0, stacked = 0;
+    int		i, j;
+    mobj_t*	mo;
+    mobj_t*	other;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	if (!playeringame[i])
+	    continue;
+	in_game++;
+
+	mo = players[i].mo;
+	if (!mo || mo->player != &players[i])
+	    continue;
+	spawned++;
+
+	if ((mo->flags & ~MF_TRANSLATION) != mobjinfo[MT_PLAYER].flags)
+	    bad_flags++;
+	if (((mo->flags & MF_TRANSLATION) >> MF_TRANSSHIFT) != (i & 3))
+	    bad_color++;
+
+	for (j=0 ; j<i ; j++)
+	{
+	    if (!playeringame[j] || !players[j].mo)
+		continue;
+	    other = players[j].mo;
+	    if (other->x == mo->x && other->y == mo->y)
+	    {
+		stacked++;
+		break;
+	    }
+	}
+    }
+
+    printf ("headless players: in_game=%d spawned=%d bad_flags=%d"
+	    " bad_color=%d stacked=%d\n",
+	    in_game, spawned, bad_flags, bad_color, stacked);
+}
+
+// C02: from p_local.h, which d_main.c cannot include: p_spec.h names
+// two door types open and close, which clash with <fcntl.h>/<unistd.h>.
+// C07: D_HeadlessFits moved to g_game.c as G_SpotFits (the spawn spot
+// table uses it); C07's hooks need the last three.
+boolean P_TeleportMove (mobj_t* thing, fixed_t x, fixed_t y);
+void P_DamageMobj (mobj_t* target, mobj_t* inflictor, mobj_t* source,
+		   int damage);
+void P_MobjThinker (mobj_t* mobj);
+extern thinker_t	thinkercap;
+extern boolean		fixedlevel;
+
+//
+// D_HeadlessSpawnReport (task C07)
+//  Under the Room rules: the spawn spot table (once, at the start), then
+//  each body's place, life and health. "fit" is G_SpotFits for the body
+//  where it stands; "free" counts the bodies of other players closer
+//  than 2 radii (they would overlap).
+//
+static void D_HeadlessSpawnReport (const char* when, boolean table)
+{
+    mapthing_t*	spot;
+    mobj_t*	mo;
+    mobj_t*	other;
+    int		i, j, close;
+
+    if (!fixedlevel)
+	return;
+    if (table)
+    {
+	printf ("headless spawnspots: count=%d seed=%u limit=%d\n",
+		G_SpawnSpotCount (), spawnseed, spawnlimit);
+	for (i=0 ; i<G_SpawnSpotCount () ; i++)
+	{
+	    spot = G_SpawnSpot (i);
+	    printf ("headless spawnspot: n=%d x=%d y=%d angle=%d sector=%d\n",
+		    i, spot->x, spot->y, spot->angle,
+		    (int)(R_PointInSubsector (spot->x << FRACBITS,
+					      spot->y << FRACBITS)->sector
+			  - sectors));
+	}
+    }
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	mo = players[i].mo;
+	if (!playeringame[i] || !mo)
+	    continue;
+	close = 0;
+	for (j=0 ; j<MAXPLAYERS ; j++)
+	{
+	    other = players[j].mo;
+	    if (j == i || !playeringame[j] || !other
+		|| players[j].playerstate != PST_LIVE)
+		continue;
+	    if (abs (other->x - mo->x) < mo->radius + other->radius
+		&& abs (other->y - mo->y) < mo->radius + other->radius)
+		close++;
+	}
+	printf ("headless spawn: when=%s player=%d x=%d y=%d angle=%u"
+		" sector=%d fit=%d overlap=%d st=%d life=%d health=%d\n",
+		when, i, mo->x >> FRACBITS, mo->y >> FRACBITS,
+		(unsigned)(mo->angle >> 24) * 45 / 32,
+		(int)(mo->subsector->sector - sectors),
+		G_SpotFits (mo, mo->x, mo->y), close,
+		(int)players[i].playerstate, players[i].lifeid,
+		players[i].health);
+    }
+}
+
+// C07 test hook -headless_killevery T: every T tics each living player
+// takes 10000 damage with no attacker (like a crusher), through the
+// normal P_DamageMobj. Used to make many corpses.
+static void D_HeadlessKillAll (void)
+{
+    int		i;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (playeringame[i] && players[i].mo
+	    && players[i].playerstate == PST_LIVE)
+	    P_DamageMobj (players[i].mo, NULL, NULL, 10000);
+}
+
+// C07: bodies in the level without a player: the corpses.
+static int D_HeadlessCorpses (void)
+{
+    thinker_t*	th;
+    mobj_t*	mo;
+    int		n = 0;
+
+    for (th = thinkercap.next ; th != &thinkercap ; th = th->next)
+    {
+	if (th->function.acp1 != (actionf_p1)P_MobjThinker)
+	    continue;
+	mo = (mobj_t*)th;
+	if (mo->type == MT_PLAYER && !mo->player)
+	    n++;
+    }
+    return n;
+}
+
+//
+// D_HeadlessSpawnGrid (task C02)
+//  -headless_spawngrid S: try every point of an S-unit grid over the map
+//  with player 0's body and print how many points it fits at, in total
+//  and per sector. Run it alone (one player) with -fixedrules: other
+//  bodies would block points too. An estimate for C07's spawn planning;
+//  it does not check that a point can be reached from the others.
+//
+static void D_HeadlessSpawnGrid (void)
+{
+    mobj_t*	mo = players[0].mo;
+    int*	count;
+    int		p, step, i, points = 0, fits = 0;
+    fixed_t	minx, miny, maxx, maxy, x, y;
+
+    p = M_CheckParm ("-headless_spawngrid");
+    if (!p || p >= myargc-1 || !mo)
+	return;
+    step = atoi (myargv[p+1]);
+    if (step < 1)
+	I_Error ("-headless_spawngrid needs a spacing >= 1, got %s",
+		 myargv[p+1]);
+
+    minx = maxx = vertexes[0].x;
+    miny = maxy = vertexes[0].y;
+    for (i=1 ; i<numvertexes ; i++)
+    {
+	if (vertexes[i].x < minx) minx = vertexes[i].x;
+	if (vertexes[i].x > maxx) maxx = vertexes[i].x;
+	if (vertexes[i].y < miny) miny = vertexes[i].y;
+	if (vertexes[i].y > maxy) maxy = vertexes[i].y;
+    }
+
+    count = calloc (numsectors, sizeof(*count));
+    if (!count)
+	I_Error ("-headless_spawngrid: out of memory");
+
+    // Points start half a step in from the map's lowest corner.
+    for (x = minx + (step << FRACBITS)/2 ; x < maxx ; x += step << FRACBITS)
+	for (y = miny + (step << FRACBITS)/2 ; y < maxy ; y += step << FRACBITS)
+	{
+	    points++;
+	    if (!G_SpotFits (mo, x, y))
+		continue;
+	    fits++;
+	    count[R_PointInSubsector (x, y)->sector - sectors]++;
+	}
+
+    printf ("headless spawngrid: spacing=%d points=%d fits=%d\n",
+	    step, points, fits);
+    for (i=0 ; i<numsectors ; i++)
+	if (count[i])
+	    printf ("spawngrid sector=%d fits=%d\n", i, count[i]);
+    free (count);
+}
+
+//
+// D_HeadlessPlace (task C02)
+//  -headless_place X Y: move player 0's body to (X,Y) on the floor before
+//  the first tic, and print whether a body fits there. Used to check
+//  that doors stay open and damage floors no longer hurt.
+//  Returns true when it moved the body.
+//
+static boolean D_HeadlessPlace (void)
+{
+    mobj_t*	mo = players[0].mo;
+    int		p;
+
+    p = M_CheckParm ("-headless_place");
+    if (!p || p >= myargc-2 || !mo)
+	return false;
+
+    P_TeleportMove (mo, atoi (myargv[p+1]) << FRACBITS,
+		    atoi (myargv[p+2]) << FRACBITS);
+    mo->z = mo->floorz;
+    printf ("headless place: x=%d y=%d sector=%d fits=%d\n",
+	    mo->x >> FRACBITS, mo->y >> FRACBITS,
+	    (int)(mo->subsector->sector - sectors),
+	    G_SpotFits (mo, mo->x, mo->y));
+    return true;
+}
+
+//
+// Headless INPUT test hook (task C05)
+//  -headless_input FILE stands in for B04's Room loop until the IPC
+//  exists. It puts the headless players 0..N-1 in a Room (HELLO, READY,
+//  a 1 ms countdown), then every tic:
+//    1. room_tick, so an INPUT_ACK carries this tic;
+//    2. the INPUTs FILE lists for this tic go to room_on_frame, the
+//       call B04 makes for each CLIENT_FRAME;
+//    3. D_RoomCommands fills netcmds from room_take_cmd.
+//  FILE lines ('#' starts a comment):
+//    place P X Y DEG      before tic 0, move player P's body to (X,Y),
+//                         facing DEG degrees (0 east, 90 north)
+//    trace P              print player P's state after every tic
+//    input A B P F S T K  one INPUT per tic from tic A to tic B for
+//                         player P: forward F, strafe S, turn T,
+//                         buttons K. Lines for the same tic go in file
+//                         order; each player's input_seq counts 1, 2...
+//  B04b: player P is on worker P % 4, and these run at the start of
+//  tic A, before its INPUTs:
+//    leave A P            player P sends LEAVE
+//    gone A P             CLIENT_GONE for player P's connection
+//    lost A W             worker W's channel is lost
+//  -headless_matchplayers M: only players 0..M-1 join the Room, and the
+//  match starts the way the Room process starts it: G_RoomStartMatch
+//  reloads the level with them (before FILE is read).
+//
+#define HI_MAX_INPUTS	256
+#define HI_MAX_LEAVES	64
+#define HI_WORKERS	4
+
+typedef struct
+{
+    int		tic;
+    char	what;		// 'l' leave, 'g' gone, 'w' worker lost
+    int		who;		// player, or worker for 'w'
+} hi_leave_t;
+
+typedef struct
+{
+    int		first, last;	// tics
+    int		player;
+    int		forward, strafe, turn, buttons;
+} hi_input_t;
+
+static boolean		hi_on;
+static room_t		hi_room;	// about 12 KB: not on the stack
+static hi_input_t	hi_input[HI_MAX_INPUTS];
+static int		hi_numinputs;
+static boolean		hi_trace[MAXPLAYERS];
+static uint32_t		hi_session[MAXPLAYERS];
+static uint32_t		hi_seq[MAXPLAYERS];
+static uint32_t		hi_request;
+static int		hi_refused;
+static hi_leave_t	hi_leave[HI_MAX_LEAVES];	// B04b
+static int		hi_numleaves;
+
+// The engine's answer to the Room's player_alive question.
+static bool D_RoomPlayerAlive (void* ctx, int player_id)
+{
+    (void)ctx;
+    return G_PlayerAlive (player_id);
+}
+
+//
+// D_RoomCommands (task C05)
+//  Every player's command for this tic from the Room's newest INPUTs.
+//  A player without one (not playing, no INPUT) gets an empty command.
+//
+static void D_RoomCommands (room_t* room, uint64_t now, int buf)
+{
+    room_cmd_t	rc;
+    int		i;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	room_take_cmd (room, i, now, &rc);
+	G_RoomTiccmd (&netcmds[i][buf], rc.forward, rc.strafe, rc.turn,
+		      rc.fire);
+    }
+}
+
+// Test player p's fake route: worker p % 4, connection p+1.
+static room_route_t D_HeadlessRoute (int p)
+{
+    room_route_t	r;
+
+    r.worker_id = (uint16_t)(p % HI_WORKERS);
+    r.connection_id = (uint32_t)p + 1;
+    r.generation = 1;
+    return r;
+}
+
+// One frame from test player p, on its fake route.
+static void
+D_HeadlessFrame
+( int			p,
+  uint16_t		opcode,
+  dnet_message_t*	m,
+  uint64_t		now,
+  room_out_t*		out )
+{
+    room_route_t	r = D_HeadlessRoute (p);
+    dnet_header_t	h;
+
+    memset (&h, 0, sizeof(h));
+    h.version = DNET_VERSION;
+    h.opcode = opcode;
+    h.request_id = ++hi_request;
+    h.session_id = hi_session[p];	// 0 until WELCOME
+    room_out_reset (out);
+    room_on_frame (&hi_room, &r, &h, m, now, out);
+}
+
+// B04b: bodies of players and corpses still in the level (a removed
+// body's thinker is already marked removed, so it is not counted).
+static void D_HeadlessBodies (int* bodies, int* corpses)
+{
+    thinker_t*	th;
+    mobj_t*	mo;
+
+    *bodies = *corpses = 0;
+    for (th = thinkercap.next ; th != &thinkercap ; th = th->next)
+    {
+	if (th->function.acp1 != (actionf_p1)P_MobjThinker)
+	    continue;
+	mo = (mobj_t*)th;
+	if (mo->type != MT_PLAYER)
+	    continue;
+	if (mo->player)
+	    (*bodies)++;
+	else
+	    (*corpses)++;
+    }
+}
+
+//
+// D_RoomPlayerRemoved (task B04b)
+//  The Room's player_removed hook: the engine removes the body. Then
+//  the test prints what is left. "refs" counts what still points at
+//  the old body: a player's mo or attacker, a thing's target or tracer
+//  (all must be 0: the body is freed at the next P_RunThinkers).
+//
+static void D_RoomPlayerRemoved (void* ctx, int player_id)
+{
+    mobj_t*	old;
+    mobj_t*	mo;
+    thinker_t*	th;
+    int		i, in_game = 0, refs = 0, bodies, corpses;
+
+    (void)ctx;
+    old = (player_id >= 0 && player_id < MAXPLAYERS)
+	? players[player_id].mo : NULL;
+    G_RoomRemovePlayer (player_id);
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	if (playeringame[i])
+	    in_game++;
+	if (old && (players[i].mo == old || players[i].attacker == old))
+	    refs++;
+    }
+    for (th = thinkercap.next ; old && th != &thinkercap ; th = th->next)
+    {
+	if (th->function.acp1 != (actionf_p1)P_MobjThinker)
+	    continue;
+	mo = (mobj_t*)th;
+	if (mo->target == old || mo->tracer == old)
+	    refs++;
+    }
+    D_HeadlessBodies (&bodies, &corpses);
+    printf ("headless remove: tic=%d player=%d had_body=%d in_game=%d"
+	    " console=%d console_in_game=%d bodies=%d corpses=%d refs=%d\n",
+	    gametic, player_id, old != NULL, in_game, consoleplayer,
+	    playeringame[consoleplayer] ? 1 : 0, bodies, corpses, refs);
+}
+
+// B04b: the match starts as in the Room process: the Room's PLAYING
+// slots are the players, on a reloaded level.
+static void D_HeadlessMatchStart (void)
+{
+    boolean	ingame[MAXPLAYERS];
+    int		i, n = 0, stale = 0, bodies, corpses;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	ingame[i] = hi_room.slot[i].state == ROOM_SLOT_PLAYING;
+	n += ingame[i];
+    }
+    G_RoomStartMatch (ingame);
+    for (i=0 ; i<MAXPLAYERS ; i++)
+	if (!playeringame[i] && players[i].mo)
+	    stale++;
+    D_HeadlessBodies (&bodies, &corpses);
+    printf ("headless match: players=%d console=%d bodies=%d corpses=%d"
+	    " stale=%d\n", n, consoleplayer, bodies, corpses, stale);
+    D_HeadlessPlayerReport ();
+    D_HeadlessSpawnReport ("match", false);
+}
+
+// Players 0..N-1 join and send READY, and the match starts. With
+// -headless_matchplayers M only 0..M-1 join (B04b).
+static void D_HeadlessRoomStart (void)
+{
+    room_config_t	cfg;
+    room_out_t		out;
+    dnet_message_t	m;
+    uint64_t		now = (uint64_t)D_NowNs ();
+    int			i, n, p;
+    boolean		reload = false;
+
+    for (n=0 ; n<MAXPLAYERS && playeringame[n] ; n++)
+	;
+    for (i=n ; i<MAXPLAYERS ; i++)
+	if (playeringame[i])
+	    I_Error ("-headless_input: the players must be 0..N-1");
+    p = M_CheckParm ("-headless_matchplayers");
+    if (p && p < myargc-1)
+    {
+	i = atoi (myargv[p+1]);
+	if (i < 1 || i > n)
+	    I_Error ("-headless_matchplayers must be 1..%d, got %s",
+		     n, myargv[p+1]);
+	n = i;
+	reload = true;
+    }
+
+    memset (&cfg, 0, sizeof(cfg));
+    cfg.expected = n;
+    cfg.countdown_ms = 1;
+    cfg.episode = gameepisode;
+    cfg.map = gamemap;
+    cfg.tick_hz = TICRATE;
+    cfg.snapshot_hz = 10;
+    cfg.player_alive = D_RoomPlayerAlive;
+    cfg.player_removed = D_RoomPlayerRemoved;		// B04b
+    if (room_init (&hi_room, &cfg) != 0)
+	I_Error ("-headless_input: room_init failed");
+
+    for (i=0 ; i<n ; i++)
+    {
+	memset (&m, 0, sizeof(m));
+	m.body.hello.kind = DNET_CLIENT_SIMULATED;
+	D_HeadlessFrame (i, DNET_OP_HELLO, &m, now, &out);
+	if (out.count < 1 || out.act[0].opcode != DNET_OP_WELCOME
+	    || out.act[0].body.welcome.player_id != i)
+	    I_Error ("-headless_input: player %d did not join", i);
+	hi_session[i] = out.act[0].session_id;
+
+	memset (&m, 0, sizeof(m));
+	D_HeadlessFrame (i, DNET_OP_READY, &m, now, &out);
+    }
+    room_out_reset (&out);
+    room_tick (&hi_room, now, 0, &out);			// COUNTDOWN
+    room_out_reset (&out);
+    room_tick (&hi_room, now + 1000000, 0, &out);	// 1 ms: RUNNING
+    if (hi_room.phase != DNET_PHASE_RUNNING)
+	I_Error ("-headless_input: the match did not start");
+    printf ("headless input: room running, players=%d\n", n);
+    if (reload)
+	D_HeadlessMatchStart ();
+}
+
+static boolean D_HeadlessIsPlayer (int p)
+{
+    return p >= 0 && p < MAXPLAYERS && playeringame[p];
+}
+
+static void D_HeadlessMoveBody (int p, int x, int y, int deg)
+{
+    mobj_t*	mo = players[p].mo;
+
+    if (!mo)
+	I_Error ("-headless_input: player %d has no body", p);
+    deg = (deg % 360 + 360) % 360;
+    P_TeleportMove (mo, x << FRACBITS, y << FRACBITS);
+    mo->z = mo->floorz;
+    mo->angle = (angle_t)(((unsigned long long)deg << 32) / 360);
+    printf ("headless place: player=%d x=%d y=%d angle=%d sector=%d"
+	    " fits=%d\n",
+	    p, mo->x >> FRACBITS, mo->y >> FRACBITS, deg,
+	    (int)(mo->subsector->sector - sectors),
+	    G_SpotFits (mo, mo->x, mo->y));
+}
+
+static void D_HeadlessReadInput (const char* name)
+{
+    FILE*	f;
+    char	line[256];
+    char	word[16];
+    int		n = 0, p, a, b, x, y, deg, fw, st, tu, bu;
+    hi_input_t*	in;
+
+    f = fopen (name, "r");
+    if (!f)
+	I_Error ("-headless_input: cannot open %s", name);
+    while (fgets (line, sizeof(line), f))
+    {
+	n++;
+	if (sscanf (line, "%15s", word) != 1 || word[0] == '#')
+	    continue;
+	if (!strcmp (word, "place")
+	    && sscanf (line, "%*s %d %d %d %d", &p, &x, &y, &deg) == 4
+	    && D_HeadlessIsPlayer (p))
+	    D_HeadlessMoveBody (p, x, y, deg);
+	else if (!strcmp (word, "trace")
+		 && sscanf (line, "%*s %d", &p) == 1 && D_HeadlessIsPlayer (p))
+	    hi_trace[p] = true;
+	else if (!strcmp (word, "spawnspots")
+		 && sscanf (line, "%*s %15s", word) == 1
+		 && !strcmp (word, "dmstarts"))
+	{
+	    // C07: respawn only on the map's deathmatch starts, so a test
+	    // can fill every spot with a few players (C06 scenario Q)
+	    G_SetSpawnSpots (deathmatchstarts, deathmatch_p - deathmatchstarts);
+	    printf ("headless input: spawn spots = %d deathmatch starts\n",
+		    G_SpawnSpotCount ());
+	}
+	else if ((!strcmp (word, "leave") || !strcmp (word, "gone"))
+		 && hi_numleaves < HI_MAX_LEAVES
+		 && sscanf (line, "%*s %d %d", &a, &p) == 2
+		 && D_HeadlessIsPlayer (p) && a >= 0)
+	{
+	    hi_leave[hi_numleaves].tic = a;
+	    hi_leave[hi_numleaves].what = word[0];
+	    hi_leave[hi_numleaves++].who = p;
+	}
+	else if (!strcmp (word, "lost") && hi_numleaves < HI_MAX_LEAVES
+		 && sscanf (line, "%*s %d %d", &a, &p) == 2
+		 && p >= 0 && p < HI_WORKERS && a >= 0)
+	{
+	    hi_leave[hi_numleaves].tic = a;
+	    hi_leave[hi_numleaves].what = 'w';
+	    hi_leave[hi_numleaves++].who = p;
+	}
+	else if (!strcmp (word, "input") && hi_numinputs < HI_MAX_INPUTS
+		 && sscanf (line, "%*s %d %d %d %d %d %d %d",
+			    &a, &b, &p, &fw, &st, &tu, &bu) == 7
+		 && D_HeadlessIsPlayer (p) && a >= 0 && b >= a)
+	{
+	    in = &hi_input[hi_numinputs++];
+	    in->first = a;
+	    in->last = b;
+	    in->player = p;
+	    in->forward = fw;
+	    in->strafe = st;
+	    in->turn = tu;
+	    in->buttons = bu;
+	}
+	else
+	    I_Error ("-headless_input: %s line %d is not valid", name, n);
+    }
+    fclose (f);
+}
+
+// B04b: the leaves FILE lists for this tic, in file order. A repeat
+// (gone after leave) must change nothing: "actions" is what the Room
+// sent back.
+static void D_HeadlessLeaves (uint64_t now)
+{
+    room_out_t		out;
+    dnet_message_t	m;
+    room_route_t	r;
+    hi_leave_t*		l;
+    int			k;
+
+    for (k=0 ; k<hi_numleaves ; k++)
+    {
+	l = &hi_leave[k];
+	if (l->tic != gametic)
+	    continue;
+	room_out_reset (&out);
+	if (l->what == 'l')
+	{
+	    memset (&m, 0, sizeof(m));
+	    D_HeadlessFrame (l->who, DNET_OP_LEAVE, &m, now, &out);
+	}
+	else if (l->what == 'g')
+	{
+	    r = D_HeadlessRoute (l->who);
+	    room_on_disconnect (&hi_room, &r, hi_session[l->who], 0, &out);
+	}
+	else
+	    room_on_worker_lost (&hi_room, (uint16_t)l->who, &out);
+	printf ("headless %s: tic=%d %s=%d actions=%d first=%u\n",
+		l->what == 'l' ? "leave" : l->what == 'g' ? "gone" : "lost",
+		gametic, l->what == 'w' ? "worker" : "player", l->who,
+		out.count, out.count ? (unsigned)out.act[0].opcode : 0u);
+    }
+}
+
+// The INPUTs FILE lists for this tic, in file order.
+static void D_HeadlessFeed (uint64_t now)
+{
+    room_out_t		out;
+    dnet_message_t	m;
+    hi_input_t*		in;
+    room_action_t*	a = &out.act[0];
+    int			k, p;
+
+    for (k=0 ; k<hi_numinputs ; k++)
+    {
+	in = &hi_input[k];
+	if (gametic < in->first || gametic > in->last)
+	    continue;
+	p = in->player;
+	memset (&m, 0, sizeof(m));
+	m.body.input.input_seq = ++hi_seq[p];
+	m.body.input.observed_server_tick = gametic;
+	m.body.input.forward = in->forward;
+	m.body.input.strafe = in->strafe;
+	m.body.input.turn = in->turn;
+	m.body.input.buttons = in->buttons;
+	D_HeadlessFrame (p, DNET_OP_INPUT, &m, now, &out);
+	if (out.count == 1 && a->opcode == DNET_OP_INPUT_ACK)
+	{
+	    if (hi_trace[p])
+		printf ("input tic=%d player=%d seq=%u ack=%u\n",
+			gametic, p, (unsigned)m.body.input.input_seq,
+			(unsigned)a->body.input_ack.status);
+	    continue;
+	}
+	hi_refused++;
+	printf ("input tic=%d player=%d seq=%u refused error=%u\n",
+		gametic, p, (unsigned)m.body.input.input_seq,
+		out.count >= 1 && a->opcode == DNET_OP_ERROR
+		? (unsigned)a->body.error.code : 0u);
+    }
+}
+
+// After every tic: the state of each traced player.
+//  C06 fields: st = playerstate (0 live, 1 dead, 2 reborn), life = the
+//  respawn count, kills = frags against the others, wst = the weapon
+//  psprite's state number (-1 none; S_PISTOL2 is the shot).
+static void D_HeadlessTrace (void)
+{
+    player_t*	pl;
+    mobj_t*	mo;
+    int		i, j, kills;
+    statenum_t	wst;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	pl = &players[i];
+	mo = pl->mo;
+	if (!hi_trace[i] || !playeringame[i] || !mo)
+	    continue;
+	kills = 0;
+	for (j=0 ; j<MAXPLAYERS ; j++)
+	    if (j != i)
+		kills += pl->frags[j];
+	wst = pl->psprites[ps_weapon].state
+	    ? (statenum_t)(pl->psprites[ps_weapon].state - states) : -1;
+	printf ("trace tic=%d player=%d x=%d y=%d angle=%u fwd=%d side=%d"
+		" turn=%d atk=%d seq=%u ammo=%d health=%d sector=%d"
+		" st=%d life=%d kills=%d wst=%d\n",
+		gametic, i, mo->x, mo->y, (unsigned)mo->angle,
+		pl->cmd.forwardmove, pl->cmd.sidemove, pl->cmd.angleturn,
+		(pl->cmd.buttons & BT_ATTACK) != 0,
+		(unsigned)hi_room.slot[i].processed_seq,
+		pl->ammo[am_clip], pl->health,
+		(int)(mo->subsector->sector - sectors),
+		(int)pl->playerstate, pl->lifeid, kills, (int)wst);
+    }
+}
+
+//
+// C08 test hook -headless_snapshot: after every tic
+//  - the COMBAT_EVENTs the engine queued, one "event" line each, with
+//    whether the public codec takes it; taken every -headless_eventdrain
+//    N tics (default 1, 0 = only at the end, to fill the queue);
+//  - a "snap" line per traced player with its SNAPSHOT record;
+//  - on each 10 Hz tic, the whole SNAPSHOT through the public codec and
+//    back.
+//  The Room's PLAYING slots are listed (with -headless_input), otherwise
+//  every player in the game.
+//
+static boolean		hs_on;
+static int		hs_drain = 1;
+static int		hs_snapshots, hs_events, hs_bad;
+static dnet_snapshot_t	hs_snap;
+static dnet_message_t	hs_msg, hs_back;
+static uint8_t		hs_body[DNET_MAX_BODY_SIZE];
+
+static void D_HeadlessEvents (void)
+{
+    dnet_combat_event_t	ev[16];
+    dnet_message_t	m;
+    uint8_t		body[64];
+    size_t		len = 0;
+    int			i, n, ok;
+
+    while ((n = G_TakeCombatEvents (ev, 16)) > 0)
+	for (i=0 ; i<n ; i++)
+	{
+	    memset (&m, 0, sizeof(m));
+	    m.body.combat_event = ev[i];
+	    ok = dnet_encode_body (DNET_OP_COMBAT_EVENT, &m, body,
+				   sizeof(body), &len) == DNET_OK
+		&& len == DNET_COMBAT_EVENT_BODY_SIZE;
+	    hs_events++;
+	    printf ("event id=%u tic=%u kind=%u attacker=%u victim=%u"
+		    " life=%u damage=%u health=%u ok=%d\n",
+		    (unsigned)ev[i].event_id, (unsigned)ev[i].server_tick,
+		    (unsigned)ev[i].kind, (unsigned)ev[i].attacker,
+		    (unsigned)ev[i].victim, (unsigned)ev[i].victim_life_id,
+		    (unsigned)ev[i].damage, (unsigned)ev[i].health_after, ok);
+	}
+}
+
+static void D_HeadlessSnapTic (void)
+{
+    uint8_t			listed[MAXPLAYERS];
+    uint32_t			seq[MAXPLAYERS];
+    dnet_player_record_t*	r;
+    player_t*			pl;
+    size_t			len = 0;
+    int				i, ok, mst, wst;
+
+    if (hs_drain > 0 && gametic % hs_drain == 0)
+	D_HeadlessEvents ();
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	listed[i] = hi_on ? hi_room.slot[i].state == ROOM_SLOT_PLAYING
+	    : playeringame[i];
+	seq[i] = hi_on ? hi_room.slot[i].processed_seq : 0;
+    }
+    G_BuildPlayerSnapshot (&hs_snap, (uint32_t)gametic,
+			   hi_on ? hi_room.phase : DNET_PHASE_RUNNING,
+			   listed, seq);
+
+    for (i=0 ; i<hs_snap.player_count ; i++)
+    {
+	r = &hs_snap.players[i];
+	if (!hi_trace[r->player_id])
+	    continue;
+	pl = &players[r->player_id];
+	mst = pl->mo && pl->mo->state ? (int)(pl->mo->state - states) : -1;
+	wst = pl->psprites[ps_weapon].state
+	    ? (int)(pl->psprites[ps_weapon].state - states) : -1;
+	printf ("snap tic=%d player=%u flags=%u life=%u x=%d y=%d z=%d"
+		" angle=%u health=%u kills=%u pose=%u frame=%u seq=%u"
+		" ammo=%u wpose=%u mst=%d wst=%d\n",
+		gametic, (unsigned)r->player_id, (unsigned)r->flags,
+		(unsigned)r->life_id, (int)r->x, (int)r->y, (int)r->z,
+		(unsigned)r->angle, (unsigned)r->health, (unsigned)r->kills,
+		(unsigned)r->pose, (unsigned)r->pose_frame,
+		(unsigned)r->last_processed_seq, (unsigned)r->ammo,
+		(unsigned)r->weapon_pose, mst, wst);
+    }
+
+    if (!G_SnapshotDue (gametic))
+	return;
+    hs_snapshots++;
+    memset (&hs_msg, 0, sizeof(hs_msg));
+    hs_msg.body.snapshot = hs_snap;
+    // The template's self_id is 65535 (the Worker fills it); the public
+    // codec checks a real one, so give it the first listed player.
+    if (hs_snap.player_count > 0)
+	hs_msg.body.snapshot.self_id = hs_snap.players[0].player_id;
+    ok = dnet_encode_body (DNET_OP_SNAPSHOT, &hs_msg, hs_body,
+			   sizeof(hs_body), &len) == DNET_OK
+	&& len == DNET_SNAPSHOT_PREFIX_SIZE
+	          + hs_snap.player_count * DNET_SNAPSHOT_RECORD_SIZE
+	&& dnet_decode_body (DNET_OP_SNAPSHOT, hs_body, len, &hs_back)
+	   == DNET_OK
+	&& hs_back.body.snapshot.player_count == hs_snap.player_count
+	&& !memcmp (hs_back.body.snapshot.players, hs_snap.players,
+		    hs_snap.player_count * sizeof(hs_snap.players[0]));
+    if (!ok)
+	hs_bad++;
+    printf ("snapshot tic=%d count=%u self=%u bytes=%u ok=%d\n", gametic,
+	    (unsigned)hs_snap.player_count, (unsigned)hs_snap.self_id,
+	    (unsigned)len, ok);
+}
+
+static void D_HeadlessSnapEnd (void)
+{
+    D_HeadlessEvents ();
+    printf ("headless snapshot summary: snapshots=%d bad=%d events=%d"
+	    " dropped=%u noattacker=%u pose_unknown=%u weapon_unknown=%u\n",
+	    hs_snapshots, hs_bad, hs_events, combatdropped, combatnoattacker,
+	    poseunknown, weaponunknown);
+}
+
+//
+// C09 profiling (test hooks)
+//  -headless_profile: time every tic in parts and print percentiles at
+//  the end (needs -headless_tics). The parts:
+//    room    the Room's work: INPUT frames, room_tick, tic commands
+//    engine  G_Ticker: movement, shots, deaths, respawns
+//    export  C08: the 10 Hz SNAPSHOT and taking the COMBAT_EVENTs
+//    bots    the bots' thinking (in the real setup they run in other
+//            processes, so it is not part of the Room's tic)
+//  "tic" = room + engine + export, what the Room spends per tic.
+//
+static boolean		hp_on;
+static int		hp_count, hp_size;
+static long long*	hp_part[5];	// per tic: tic, room, engine, export, bots
+static long long*	hp_start;	// when each tic started
+static long long	hp_think;	// bots' thinking in this tic
+static long long	hp_export;	// export in this tic
+static long		hp_rss_first, hp_rss_max, hp_rss_last;
+static unsigned		hp_kind[4];	// COMBAT_EVENTs by kind
+static dnet_snapshot_t	hp_snap;
+
+// This thread's CPU time: what the tic really computed, without the
+// time the OS kept the process waiting.
+static long long D_ThreadCpuNs (void)
+{
+    struct timespec	ts;
+
+    if (clock_gettime (CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+	return 0;
+    return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static int		hp_slow;	// tics over 5 ms, each printed
+
+static long D_RssKb (void)
+{
+    FILE*	f = fopen ("/proc/self/statm", "r");
+    long	pages = 0, rss = 0;
+
+    if (!f)
+	return -1;
+    if (fscanf (f, "%ld %ld", &pages, &rss) != 2)
+	rss = -1;
+    fclose (f);
+    return rss < 0 ? -1 : rss * (sysconf (_SC_PAGESIZE) / 1024);
+}
+
+#ifdef DOOM_HEADLESS_BOTS
+//
+// -headless_bots: every player is an A05 bot (lgb_think), seeded as the
+// loadgen seeds them. A bot sees only what a client would: the 10 Hz
+// SNAPSHOT with its own self_id, and the HITs on it. Its INPUT goes to
+// room_on_frame like any client's. -headless_botseed N, -headless_arena
+// X,Y,R as the loadgen's --seed and --arena.
+//
+static boolean		hb_on;
+static lgb_t		hb_bot[MAXPLAYERS];
+static lgp_snapshot_t	hb_snap;
+static boolean		hb_have;
+static uint32_t		hb_selfseq[MAXPLAYERS];
+static unsigned		hb_ack[2], hb_refused, hb_shots;
+
+static void D_HeadlessBotsStart (void)
+{
+    double	ax, ay, ar;
+    unsigned	seed = 1;
+    int		i, p;
+
+    p = M_CheckParm ("-headless_botseed");
+    if (p && p < myargc-1)
+	seed = (unsigned)strtoul (myargv[p+1], NULL, 10);
+    p = M_CheckParm ("-headless_arena");
+    if (p && (p >= myargc-1
+	      || sscanf (myargv[p+1], "%lf,%lf,%lf", &ax, &ay, &ar) != 3))
+	I_Error ("-headless_arena needs X,Y,R");
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	lgb_init (&hb_bot[i], seed * 1000003u + i);
+	if (p)
+	    lgb_set_arena (&hb_bot[i], ax, ay, ar);
+    }
+    printf ("headless bots: seed=%u arena=%s\n", seed, p ? myargv[p+1] : "none");
+}
+
+// Each playing bot thinks on the newest SNAPSHOT and sends one INPUT.
+static void D_HeadlessBotsInput (uint64_t now)
+{
+    room_out_t		out;
+    dnet_message_t	m;
+    lgp_input_t		in;
+    long long		t;
+    int			i;
+
+    for (i=0 ; i<MAXPLAYERS ; i++)
+    {
+	if (hi_room.slot[i].state != ROOM_SLOT_PLAYING)
+	    continue;
+	memset (&in, 0, sizeof(in));
+	if (hb_have)
+	{
+	    t = D_NowNs ();
+	    hb_snap.self_id = (uint16_t)i;		// as the Worker fills it
+	    hb_snap.self_last_processed_seq = hb_selfseq[i];
+	    lgb_think (&hb_bot[i], &hb_snap, &in);
+	    hp_think += D_NowNs () - t;
+	}
+	memset (&m, 0, sizeof(m));
+	m.body.input.input_seq = ++hi_seq[i];
+	m.body.input.observed_server_tick = hb_snap.server_tick;
+	m.body.input.forward = in.forward;
+	m.body.input.strafe = in.strafe;
+	m.body.input.turn = in.turn;
+	m.body.input.buttons = (in.buttons & LGP_FIRE) ? DNET_BUTTON_FIRE : 0;
+	if (in.buttons & LGP_FIRE)
+	    hb_shots++;
+	D_HeadlessFrame (i, DNET_OP_INPUT, &m, now, &out);
+	if (out.count == 1 && out.act[0].opcode == DNET_OP_INPUT_ACK
+	    && out.act[0].body.input_ack.status <= 1)
+	    hb_ack[out.act[0].body.input_ack.status]++;
+	else
+	    hb_refused++;
+    }
+}
+
+// The snapshot as a client decodes it (field by field, as A's
+// n_lgproto_dnet.c does), and the HITs to their victims.
+static void D_HeadlessBotsSee (const dnet_combat_event_t* ev, int n,
+			       boolean snap)
+{
+    long long	t = D_NowNs ();
+    int		i;
+
+    for (i=0 ; i<n ; i++)
+	if (ev[i].kind == DNET_COMBAT_HIT && ev[i].victim < MAXPLAYERS
+	    && ev[i].attacker != ev[i].victim)
+	    lgb_on_hit (&hb_bot[ev[i].victim], ev[i].attacker);
+    if (snap)
+    {
+	hb_snap.server_tick = hp_snap.server_tick;
+	hb_snap.phase = hp_snap.phase;
+	hb_snap.player_count = hp_snap.player_count;
+	for (i=0 ; i<hp_snap.player_count ; i++)
+	{
+	    const dnet_player_record_t*	d = &hp_snap.players[i];
+	    lgp_player_t*		l = &hb_snap.players[i];
+
+	    l->player_id = d->player_id;
+	    l->flags = d->flags;
+	    l->life_id = d->life_id;
+	    l->x = d->x;
+	    l->y = d->y;
+	    l->z = d->z;
+	    l->angle = d->angle;
+	    l->health = d->health;
+	    l->kills = d->kills;
+	    l->pose = d->pose;
+	    l->pose_frame = d->pose_frame;
+	    l->last_processed_seq = d->last_processed_seq;
+	    l->ammo = d->ammo;
+	    l->weapon_pose = d->weapon_pose;
+	    if (d->player_id < MAXPLAYERS)
+		hb_selfseq[d->player_id] = d->last_processed_seq;
+	}
+	hb_have = true;
+    }
+    hp_think += D_NowNs () - t;
+}
+#endif
+
+// The Room's export each tic: COMBAT_EVENTs, and the 10 Hz SNAPSHOT.
+static void D_HeadlessExport (void)
+{
+    dnet_combat_event_t	ev[256];
+    uint8_t		listed[MAXPLAYERS];
+    uint32_t		seq[MAXPLAYERS];
+    long long		t = D_NowNs ();
+    boolean		snap;
+    int			i, n;
+
+    n = G_TakeCombatEvents (ev, 256);
+    for (i=0 ; i<n ; i++)
+	if (ev[i].kind <= 3)
+	    hp_kind[ev[i].kind]++;
+    snap = G_SnapshotDue (gametic);
+    if (snap)
+    {
+	for (i=0 ; i<MAXPLAYERS ; i++)
+	{
+	    listed[i] = hi_on ? hi_room.slot[i].state == ROOM_SLOT_PLAYING
+		: playeringame[i];
+	    seq[i] = hi_on ? hi_room.slot[i].processed_seq : 0;
+	}
+	G_BuildPlayerSnapshot (&hp_snap, (uint32_t)gametic,
+			       hi_on ? hi_room.phase : DNET_PHASE_RUNNING,
+			       listed, seq);
+    }
+    hp_export = D_NowNs () - t;
+#ifdef DOOM_HEADLESS_BOTS
+    if (hb_on)
+	D_HeadlessBotsSee (ev, n, snap);
+#endif
+}
+
+static int D_CompareLL (const void* a, const void* b)
+{
+    long long	x = *(const long long*)a, y = *(const long long*)b;
+    return x < y ? -1 : x > y;
+}
+
+static void D_HeadlessProfileEnd (long long tic_ns)
+{
+    static const char*	name[5] = { "tic", "room", "engine", "export", "bots" };
+    long long*		v;
+    long long		sum;
+    int			k, i, over = 0, catchup = 0, run = 0, longest = 0;
+
+    if (!hp_on || hp_count < 2)
+	return;
+    v = malloc (hp_count * sizeof(*v));
+    if (!v)
+	I_Error ("-headless_profile: out of memory");
+    for (k=0 ; k<5 ; k++)
+    {
+	memcpy (v, hp_part[k], hp_count * sizeof(*v));
+	qsort (v, hp_count, sizeof(*v), D_CompareLL);
+	for (sum=0, i=0 ; i<hp_count ; i++)
+	    sum += v[i];
+	printf ("profile %s: n=%d mean_ms=%.4f p50_ms=%.4f p95_ms=%.4f"
+		" p99_ms=%.4f max_ms=%.4f\n", name[k], hp_count,
+		sum / 1e6 / hp_count, v[hp_count/2] / 1e6,
+		v[(int)(hp_count*0.95)] / 1e6, v[(int)(hp_count*0.99)] / 1e6,
+		v[hp_count-1] / 1e6);
+    }
+    free (v);
+    for (i=0 ; i<hp_count ; i++)
+	if (hp_part[0][i] > tic_ns)
+	    over++;
+    // catch-up: a tic that starts less than half a tic after the last;
+    // a run of them back to back would be the loop chasing the clock
+    for (i=1 ; i<hp_count ; i++)
+	if (hp_start[i] - hp_start[i-1] < tic_ns / 2)
+	{
+	    catchup++;
+	    if (++run > longest)
+		longest = run;
+	}
+	else
+	    run = 0;
+    printf ("profile budget: tic_ms=%.2f over=%d catchup=%d catchup_run=%d"
+	    " slow5ms=%d\n", tic_ns / 1e6, over, catchup, longest, hp_slow);
+    printf ("profile rss: first_kb=%ld last_kb=%ld max_kb=%ld\n",
+	    hp_rss_first, hp_rss_last, hp_rss_max);
+    printf ("profile events: hit=%u kill=%u respawn=%u dropped=%u\n",
+	    hp_kind[1], hp_kind[2], hp_kind[3], combatdropped);
+#ifdef DOOM_HEADLESS_BOTS
+    if (hb_on)
+	printf ("profile botstats: shots=%u ack0=%u ack1=%u refused=%u\n",
+		hb_shots, hb_ack[0], hb_ack[1], hb_refused);
+#endif
+}
+
+// C06: the map's deathmatch starts, where the Room respawns players.
+static void D_HeadlessDmStarts (void)
+{
+    int		i;
+
+    for (i=0 ; i < deathmatch_p - deathmatchstarts ; i++)
+	printf ("headless dmstart: n=%d x=%d y=%d angle=%d\n", i,
+		deathmatchstarts[i].x, deathmatchstarts[i].y,
+		deathmatchstarts[i].angle);
+}
+
+static void D_HeadlessInputStart (void)
+{
+    int		p = M_CheckParm ("-headless_input");
+
+    if (!p || p >= myargc-1)
+	return;
+    D_HeadlessRoomStart ();
+    D_HeadlessDmStarts ();
+    D_HeadlessReadInput (myargv[p+1]);
+    hi_on = true;
+}
+
+static void D_HeadlessInputTic (uint64_t now, int buf)
+{
+    room_out_t	out;
+
+    room_out_reset (&out);
+    room_tick (&hi_room, now, gametic, &out);
+    D_HeadlessLeaves (now);				// B04b test hook
+    D_HeadlessFeed (now);
+#ifdef DOOM_HEADLESS_BOTS
+    if (hb_on)
+	D_HeadlessBotsInput (now);			// C09 test hook
+#endif
+    D_RoomCommands (&hi_room, now, buf);
+}
+
 static void D_HeadlessLoop (void)
 {
     const long long	tic_ns = 1000000000LL / TICRATE;
     long long		start_ns, next_ns, report_ns, now, spent;
     long long		sum_ns = 0, max_ns = 0, report_max_ns = 0;
+    long long		t_engine, t_export, hp_think_room;	// C09
+    long long		cpu_start, cpu_spent;			// C09
     int			limit = 0;
+    int			exit_at = 0;
+    int			kill_every = 0;
     int			report_tics = 0;
     int			late_tics = 0;
     int			buf, i, p;
+    boolean		placed;
 
     p = M_CheckParm ("-headless_tics");
     if (p && p < myargc-1)
 	limit = atoi (myargv[p+1]);
+
+    // C04 test hook: leave the level at this tic to exercise intermission.
+    p = M_CheckParm ("-headless_exit_at");
+    if (p && p < myargc-1)
+	exit_at = atoi (myargv[p+1]);
+
+    // C09 test hooks: see D_HeadlessProfileEnd and D_HeadlessBotsStart.
+    hp_on = M_CheckParm ("-headless_profile") != 0;
+    if (hp_on)
+    {
+	if (limit <= 0 || M_CheckParm ("-headless_snapshot"))
+	    I_Error ("-headless_profile needs -headless_tics, not -headless_snapshot");
+	hp_size = limit;
+	for (i=0 ; i<5 ; i++)
+	    if (!(hp_part[i] = calloc (hp_size, sizeof(long long))))
+		I_Error ("-headless_profile: out of memory");
+	if (!(hp_start = calloc (hp_size, sizeof(long long))))
+	    I_Error ("-headless_profile: out of memory");
+	hp_rss_first = hp_rss_max = hp_rss_last = D_RssKb ();
+    }
+#ifdef DOOM_HEADLESS_BOTS
+    hb_on = M_CheckParm ("-headless_bots") != 0;
+#endif
+
+    // C08 test hook: see D_HeadlessSnapTic.
+    hs_on = M_CheckParm ("-headless_snapshot") != 0;
+    p = M_CheckParm ("-headless_eventdrain");
+    if (p && p < myargc-1)
+	hs_drain = atoi (myargv[p+1]);
+
+    // C07 test hook: see D_HeadlessKillAll.
+    p = M_CheckParm ("-headless_killevery");
+    if (p && p < myargc-1)
+	kill_every = atoi (myargv[p+1]);
 
     printf ("D_HeadlessLoop: TICRATE=%d gamestate=%d E%dM%d players:",
 	    TICRATE, gamestate, gameepisode, gamemap);
@@ -402,23 +1571,92 @@ static void D_HeadlessLoop (void)
 	if (playeringame[i])
 	    printf (" %d", i);
     printf (" tic_limit=%d\n", limit);
+    D_HeadlessPlayerReport ();
+    D_HeadlessSpawnReport ("start", true);	// C07
+    D_HeadlessSpawnGrid ();		// C02 test hook
+    placed = D_HeadlessPlace ();	// C02 test hook
+    D_HeadlessInputStart ();		// C05 test hook
+#ifdef DOOM_HEADLESS_BOTS
+    if (hb_on)				// C09 test hook
+    {
+	if (!hi_on)
+	{
+	    D_HeadlessRoomStart ();
+	    hi_on = true;
+	}
+	D_HeadlessBotsStart ();
+    }
+#endif
 
     start_ns = next_ns = report_ns = D_NowNs ();
 
     while (limit <= 0 || gametic < limit)
     {
 	now = D_NowNs ();
+	cpu_start = hp_on ? D_ThreadCpuNs () : 0;	// C09
 
-	// No input source yet: every player stands still this tic.
 	buf = (gametic/ticdup) % BACKUPTICS;
-	for (i=0 ; i<MAXPLAYERS ; i++)
-	    memset (&netcmds[i][buf], 0, sizeof(ticcmd_t));
+	hp_think = 0;
+	hp_export = 0;
+	if (hi_on)
+	    D_HeadlessInputTic ((uint64_t)now, buf);	// C05 test hook
+	else
+	{
+	    // No input source yet: every player stands still this tic.
+	    for (i=0 ; i<MAXPLAYERS ; i++)
+		memset (&netcmds[i][buf], 0, sizeof(ticcmd_t));
+	}
+	hp_think_room = hp_think;		// C09: bots' thinking so far
 
+	if (kill_every > 0 && gametic > 0 && gametic % kill_every == 0
+	    && gamestate == GS_LEVEL)
+	    D_HeadlessKillAll ();		// C07 test hook
+
+	if (exit_at > 0 && gametic == exit_at && gamestate == GS_LEVEL)
+	{
+	    printf ("headless: exit level at tic %d\n", gametic);
+	    G_ExitLevel ();
+	}
+
+	t_engine = D_NowNs ();
 	G_Ticker ();
+	t_export = D_NowNs ();
+	if (hp_on && gamestate == GS_LEVEL)
+	{
+	    hp_think = hp_think_room;		// bots' INPUT part, then theirs
+	    D_HeadlessExport ();		// C09: the Room's 10 Hz export
+	}
+	if (hi_on)
+	    D_HeadlessTrace ();			// C05 test hook
+	if (hs_on && gamestate == GS_LEVEL)
+	    D_HeadlessSnapTic ();		// C08 test hook
 	gametic++;
 	maketic++;
 
 	spent = D_NowNs () - now;
+	if (hp_on && hp_count < hp_size)	// C09
+	{
+	    hp_start[hp_count] = now;
+	    hp_part[1][hp_count] = t_engine - now - hp_think_room;
+	    hp_part[2][hp_count] = t_export - t_engine;
+	    hp_part[3][hp_count] = hp_export;
+	    hp_part[4][hp_count] = hp_think;
+	    hp_part[0][hp_count] = hp_part[1][hp_count] + hp_part[2][hp_count]
+		+ hp_part[3][hp_count];
+	    // A slow tic: its parts, and how much of it was CPU work.
+	    if (hp_part[0][hp_count] > 5000000LL)
+	    {
+		cpu_spent = D_ThreadCpuNs () - cpu_start;
+		hp_slow++;
+		printf ("profile slow: tic=%d wall_ms=%.3f cpu_ms=%.3f"
+			" room_ms=%.3f engine_ms=%.3f export_ms=%.3f"
+			" bots_ms=%.3f\n", gametic - 1, spent / 1e6,
+			cpu_spent / 1e6, hp_part[1][hp_count] / 1e6,
+			hp_part[2][hp_count] / 1e6, hp_part[3][hp_count] / 1e6,
+			hp_part[4][hp_count] / 1e6);
+	    }
+	    hp_count++;
+	}
 	sum_ns += spent;
 	if (spent > max_ns)
 	    max_ns = spent;
@@ -434,6 +1672,13 @@ static void D_HeadlessLoop (void)
 		    gametic,
 		    report_tics * 1e9 / (double)(now - report_ns),
 		    report_max_ns / 1e6, late_tics);
+	    if (hp_on)				// C09
+	    {
+		hp_rss_last = D_RssKb ();
+		if (hp_rss_last > hp_rss_max)
+		    hp_rss_max = hp_rss_last;
+		printf ("profile: tic=%d rss_kb=%ld\n", gametic, hp_rss_last);
+	    }
 	    fflush (stdout);
 	    report_ns = now;
 	    report_tics = 0;
@@ -455,12 +1700,31 @@ static void D_HeadlessLoop (void)
 
     now = D_NowNs ();
     printf ("headless summary: tics=%d elapsed_s=%.3f avg_hz=%.2f"
-	    " avg_tic_ms=%.3f max_tic_ms=%.3f late=%d\n",
+	    " avg_tic_ms=%.3f max_tic_ms=%.3f late=%d gamestate=%d\n",
 	    gametic,
 	    (now - start_ns) / 1e9,
 	    gametic * 1e9 / (double)(now - start_ns),
 	    gametic ? sum_ns / 1e6 / gametic : 0.0,
-	    max_ns / 1e6, late_tics);
+	    max_ns / 1e6, late_tics, gamestate);
+    if (hs_on)
+	D_HeadlessSnapEnd ();				// C08
+    D_HeadlessProfileEnd (tic_ns);			// C09
+    if (fixedlevel && gamestate == GS_LEVEL)
+    {
+	D_HeadlessSpawnReport ("end", false);		// C07
+	printf ("headless corpses: count=%d queued=%d\n",
+		D_HeadlessCorpses (), bodyqueslot);
+    }
+    if (placed && players[0].mo)
+	printf ("headless player0: health=%d sector=%d\n",
+		players[0].health,
+		(int)(players[0].mo->subsector->sector - sectors));
+    if (hi_on)
+	printf ("headless input summary: accepted=%u applied=%u"
+		" superseded=%u refused=%d\n",
+		(unsigned)hi_room.inputs_accepted,
+		(unsigned)hi_room.inputs_applied,
+		(unsigned)hi_room.inputs_superseded, hi_refused);
     fflush (stdout);
 
     // Plain exit: I_Quit would also save ~/.doomrc, which a server must not do.
@@ -687,6 +1951,52 @@ void D_AddFile (char *file)
 // to determine whether registered/commercial features
 // should be executed (notably loading PWAD's).
 //
+#ifdef DOOM_HEADLESS
+//
+// D_IdentifyIwad (task B04b)
+//  -iwad PATH: load exactly this file. The Room passes its --wad, the
+//  file whose SHA-256 the handshake checks. The search in
+//  IdentifyVersion only looks at fixed names in DOOMWADDIR and takes
+//  the first it finds, so another IWAD in the same folder (doom.wad
+//  next to doom1.wad) would be loaded instead. The file name still
+//  tells which game it is, as in the search.
+//
+static void D_IdentifyIwad (char* path)
+{
+    static const struct
+    {
+	const char*	name;
+	GameMode_t	mode;
+    } iwads[] =
+    {
+	{ "doom2f.wad",		commercial },	// French: see below
+	{ "doom2.wad",		commercial },
+	{ "plutonia.wad",	commercial },
+	{ "tnt.wad",		commercial },
+	{ "doomu.wad",		retail },
+	{ "doom.wad",		registered },
+	{ "doom1.wad",		shareware }
+    };
+    const char*	base = strrchr (path, '/');
+    int		i;
+
+    base = base ? base + 1 : path;
+    if (access (path, R_OK))
+	I_Error ("-iwad: cannot read %s", path);
+    for (i=0 ; i < (int)(sizeof(iwads)/sizeof(iwads[0])) ; i++)
+	if (!strcmp (base, iwads[i].name))
+	{
+	    gamemode = iwads[i].mode;
+	    if (i == 0)
+		language = french;
+	    printf ("IWAD: %s\n", path);
+	    D_AddFile (path);
+	    return;
+	}
+    I_Error ("-iwad: %s is not an IWAD name the engine knows", path);
+}
+#endif
+
 void IdentifyVersion (void)
 {
 
@@ -711,7 +2021,7 @@ void IdentifyVersion (void)
     sprintf(doom2wad, "%s/doom2.wad", doomwaddir);
 
     // Retail.
-    doomuwad = malloc(strlen(doomwaddir)+1+8+1);
+    doomuwad = malloc(strlen(doomwaddir)+1+9+1);   // "doomu.wad" is 9 chars
     sprintf(doomuwad, "%s/doomu.wad", doomwaddir);
     
     // Registered.
@@ -739,6 +2049,19 @@ void IdentifyVersion (void)
     if (!home)
       I_Error("Please set $HOME to your home directory");
     sprintf(basedefault, "%s/.doomrc", home);
+#endif
+
+#ifdef DOOM_HEADLESS
+    // B04b: the Room names its IWAD; no search
+    {
+	int	p = M_CheckParm ("-iwad");
+
+	if (p && p < myargc-1)
+	{
+	    D_IdentifyIwad (myargv[p+1]);
+	    return;
+	}
+    }
 #endif
 
     if (M_CheckParm ("-shdev"))
@@ -918,9 +2241,13 @@ void FindResponseFile (void)
 
 
 //
-// D_DoomMain
+// D_DoomInit (task B04b)
+//  All of the original D_DoomMain but the last D_DoomLoop: parses the
+//  command line, loads the WAD, starts every subsystem and the first
+//  level, then returns. The Room calls it and runs its own loop.
+//  (-playdemo and -timedemo still go straight into D_DoomLoop.)
 //
-void D_DoomMain (void)
+void D_DoomInit (void)
 {
     int             p;
     char                    file[256];
@@ -935,6 +2262,7 @@ void D_DoomMain (void)
     nomonsters = M_CheckParm ("-nomonsters");
     respawnparm = M_CheckParm ("-respawn");
     fastparm = M_CheckParm ("-fast");
+    fixedrules = M_CheckParm ("-fixedrules");
     devparm = M_CheckParm ("-devparm");
     if (M_CheckParm ("-altdeath"))
 	deathmatch = 2;
@@ -1290,6 +2618,35 @@ void D_DoomMain (void)
 	G_LoadGame (file);
     }
 	
+#ifdef DOOM_HEADLESS
+    // C04 test hook: -headless_players N puts players 0..N-1 in the game
+    // before the level loads, so the spawn code sees N players.
+    p = M_CheckParm ("-headless_players");
+    if (p && p < myargc-1)
+    {
+	int	n, i;
+
+	n = atoi (myargv[p+1]);
+	if (n < 1 || n > MAXPLAYERS)
+	    I_Error ("-headless_players must be 1..%d, got %s",
+		     MAXPLAYERS, myargv[p+1]);
+	// Outside deathmatch only map starts 1-4 spawn players at level
+	// load; a fifth player would have no body.
+	if (n > 4 && !deathmatch)
+	    I_Error ("-headless_players %d needs -deathmatch", n);
+	for (i=0 ; i<MAXPLAYERS ; i++)
+	    playeringame[i] = (i < n);
+    }
+
+    // C07 test hooks: the spawn spot table's seed, and keep only its
+    // first N spots (to test a full table).
+    p = M_CheckParm ("-headless_spawnseed");
+    if (p && p < myargc-1)
+	spawnseed = (unsigned)strtoul (myargv[p+1], NULL, 10);
+    p = M_CheckParm ("-headless_spawnlimit");
+    if (p && p < myargc-1)
+	spawnlimit = atoi (myargv[p+1]);
+#endif
 
     if ( gameaction != ga_loadgame )
     {
@@ -1299,6 +2656,14 @@ void D_DoomMain (void)
 	    D_StartTitle ();                // start up intro loop
 
     }
+}
 
+
+//
+// D_DoomMain
+//
+void D_DoomMain (void)
+{
+    D_DoomInit ();
     D_DoomLoop ();  // never returns
 }

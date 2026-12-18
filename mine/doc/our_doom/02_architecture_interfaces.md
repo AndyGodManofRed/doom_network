@@ -43,13 +43,15 @@ Logging另由共用n_log提供每程序最多一個背景writer執行緒與有�
 5. 每個快照只送給各 Worker 一次，由 Worker 對自己的 Client 扇出。不得在 Room 中逐一阻塞等待 100 個 Client。
 6. Master 主迴圈首次接受 SIGINT／SIGTERM 關閉請求或判定 Room 故障時，以 `CLOCK_MONOTONIC` 記錄 `t0`，停止新加入並通知子程序。Worker 在排空期限內盡力送 SERVER_SHUTDOWN。Master 在 `t0` 後 5 秒內完成排空、必要的分階段終止、回收與 logger 關閉。時間線依 [B06 規劃](plans/B/development_plan.md#b06五秒安全關閉)。
 
-signal handler 只設旗標或寫 self-pipe，不在 handler 中做 logging、free 或等待。Master 用 `waitpid` 回收子程序，不遺留 zombie。
+B01 的 `B01_READY` 表示 Master 與五個子程序的啟動骨架已就緒。正式接線後，B02 的 Worker 要等監聽 FD 加入 `epoll`、能接受 TCP 連線才回 `READY`。B04 的 Room 要等地圖與房間狀態初始化完成、各 Worker 的資料通道加入事件迴圈且能處理第一筆加入請求，才回 `READY`。Master 收到五個 `READY` 後，才以原有單行格式通知啟動器。[B01 啟動與控制](plans/B/tasks/B01.md#啟動與控制)
+
+Master 透過 `signalfd` 接收訊號，並用 `waitpid` 回收子程序。仍使用 signal handler 的路徑只設旗標或寫 self-pipe，將 logging、釋放資源和等待程序留給事件迴圈。
 
 ## IPC 契約
 
 選用 Linux `AF_UNIX`、`SOCK_SEQPACKET` socketpair，保留訊息邊界，不建立外部可連的 IPC 檔案。IPC 與公開 TCP 是不同協定，不把私有指標或 DOOM 結構直接傳過去。
 
-B擁有i_ipc.*的IPC格式／編解碼／非阻塞收送與有界佇列，以及Worker端路由；C在d_room.*使用其API完成Room端事件分派、遊戲DTO轉換與回覆／快照模板，B04主責改為C。標頭欄位為 `type:u16, flags:u16, payload_len:u32, worker_id:u16, reserved:u16, connection_id:u32, generation:u32`，共 20 bytes；使用network byte order與明確序列化，不依 C struct padding。payload_len只計Body，最多65,536 bytes，因此每則IPC訊息含Header上限為65,556 bytes，可容納最大的完整公開frame。flags與reserved第一版必須為0。
+B擁有i_ipc.*的IPC格式／編解碼／非阻塞收送與有界佇列，以及Worker端路由；C在d_room.*使用其API完成Room端事件分派、遊戲DTO轉換與回覆／快照模板，B04主責改為C。標頭欄位為 `type:u16, flags:u16, payload_len:u32, worker_id:u16, reserved:u16, connection_id:u32, generation:u32`，共 20 bytes；使用network byte order與明確序列化，不依 C struct padding。payload_len只計Body，最多65,536 bytes，因此每則IPC訊息含Header上限為65,556 bytes，可容納最大的完整公開frame。`reserved` 必須為 0。只有承載公開 `ERROR` 的 `TO_CLIENT` 可設 `flags` bit 0（`IPC_FLAG_CLOSE_AFTER_SEND`，`0x0001`）。其他類型的 `flags` 與所有未定義的 bit 必須為 0。違反這些限制的 record 無效。
 
 `connection_id` 是 Worker 的本地連線識別，`generation` 防止 FD／slot 重用後把舊回覆送給新連線。這組路由資訊不能由 Client 指定。Room 依綁定的 worker／connection／generation 驗證 session。
 
@@ -57,10 +59,12 @@ B擁有i_ipc.*的IPC格式／編解碼／非阻塞收送與有界佇列，以及
 | --- | --- | --- |
 | CLIENT_FRAME，type=1 | Worker → Room | 已通過基本 framing／CRC 的公開 frame；Room 再做 session 與業務驗證 |
 | CLIENT_GONE，type=2 | Worker → Room | session_id:u32、reason:u16、reserved:u16。加入取消提案允許session尚未知時送0，以完整route取消 |
-| TO_CLIENT，type=3 | Room → Worker | 路由指定的一個完整公開 frame |
+| TO_CLIENT，type=3 | Room → Worker | 路由指定的一個完整公開 frame。Room 要求在送出 `ERROR` 後關閉該連線時，設定 `IPC_FLAG_CLOSE_AFTER_SEND` |
 | ROOM_BROADCAST，type=4 | Room → Worker | 廣播 frame 模板；Worker 對每個 Client 填 Header session 與必要的 self 欄位，再重新計算 CRC |
 | STATS，type=5 | Worker → Room | connections:u32、rx_frames:u64、tx_frames:u64、queued_bytes:u64 的當前值；Room 用rx／tx累計差量彙總，connections／queued_bytes則直接取目前值 |
 | STOP，type=6 | Master 控制路徑 → 子程序 | B／C待審的12-byte Body：`reason:u16, reserved:u16, drain_deadline_ns:u64`。獨立控制FD承載同格式IPC，期限為同機的monotonic絕對時間 |
+
+Room 拒絕新玩家加入或要求因業務錯誤關線時，以原 route 送出附旗標的 `TO_CLIENT`。Worker 核對完整 route，依序送完已排入的 frame 和這筆 `ERROR`。當 `ERROR` 的最後一個 byte 交給本機 TCP，Worker 即關閉該連線。送出逾時、TCP 傳送佇列已滿或 socket 發生不可恢復的錯誤時，也由 Worker 關閉。關線走同一清理路徑，對已通報 Room 的連線最多送一次 `CLIENT_GONE`。細節見 [B03 路由規格](plans/B/development_plan.md#路由與sessionself-patch)。
 
 加入取消提案由B／C在IPC介面審查時定案。HELLO成功排入IPC後，若Client斷線或等加入回覆逾時，仍在運作的Worker依同一資料channel的FIFO送`CLIENT_GONE`。若session未知，Room只按`worker_id + connection_id + generation`完整比對取消。已知session則另比對session值。Room沒有配置、已清理或route不符時不動任何玩家。可靠通知無法入列時關閉該channel，由Room依Worker EOF清理。延遲的WELCOME由Worker按原route丟棄。
 

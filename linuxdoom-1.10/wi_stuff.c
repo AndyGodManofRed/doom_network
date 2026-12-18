@@ -1692,7 +1692,11 @@ void WI_loadData(void)
     // dead face
     bstar = W_CacheLumpName("STFDEAD0", PU_STATIC);    
 
-    for (i=0 ; i<MAXPLAYERS ; i++)
+    // C04: the WAD has only STPB0-3 and WIBP1-4. Loading more for
+    // MAXPLAYERS=100 stops even single player at W_GetNumForName.
+    // p[]/bp[] for players 4+ stay NULL: drawing them in a netgame
+    // intermission is not supported (the new server mode never exits).
+    for (i=0 ; i<MAXPLAYERS && i<4 ; i++)
     {
 	// "1,2,3,4"
 	sprintf(name, "STPB%d", i);      
@@ -1762,10 +1766,11 @@ void WI_unloadData(void)
     //  Z_ChangeTag(star, PU_CACHE);
     //  Z_ChangeTag(bstar, PU_CACHE);
     
-    for (i=0 ; i<MAXPLAYERS ; i++)
+    // C04: only the four patches WI_loadData loaded
+    for (i=0 ; i<MAXPLAYERS && i<4 ; i++)
 	Z_ChangeTag(p[i], PU_CACHE);
 
-    for (i=0 ; i<MAXPLAYERS ; i++)
+    for (i=0 ; i<MAXPLAYERS && i<4 ; i++)
 	Z_ChangeTag(bp[i], PU_CACHE);
 }
 

@@ -1,7 +1,42 @@
 # B Server 基礎與共用介面開發規劃
 
+## 2026-12-17 分批交付
+
+1. B03 正式資料通道首批已驗收並由 [PR #32](https://github.com/AndyGodManofRed/doom_network/pull/32) 合併至遠端 `main-dev@a584e06`。最後一次整合回歸以 `main-dev@337df9d` 與程式版 `9dd3ba8` 為據，D03 第 7 段為基準既有問題，D 已在 [PR #34](https://github.com/AndyGodManofRed/doom_network/pull/34) 送審修正。[B03 證據與待補紀錄](tasks/B03.md#2026-12-17-最新-main-dev-隔離回歸) · [通道契約](design/B03_ipc_channel.md)
+2. B 已核准 [B02 v1.1 首批](tasks/B02.md)的連線表、TCP 接收、`HELLO` 轉送與加入取消。本機和遠端 `b` 仍在 `c09402f`。待核准同步及草稿保留方式、公告任務與協調 Makefile，再補實際基準後開工。首批以測試對端驗收，後續依序做 B03 指定回覆、兩個 Worker 的假 Room 往返、B03 廣播及 B04c 真 Room 聯測。C 已提供 Room 初始化與 tick 排程提案，WAD 實際載入檔案和握手 SHA-256 的一致性由 B／C 在 B04b 確認。[C 的接線提案](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7805183468) · [WAD 驗收條件](https://github.com/AndyGodManofRed/doom_network/pull/30#issuecomment-7807256047)
+3. B05 先協調逐種訊息的逾時表，B06 先對齊 STOP 和 FATAL（兩份計畫仍為本機草稿，核准後再提交）。兩批程式各依下方相依條件開工。B04 真 Room 接線完成後再驗最終行為。
+
+## 2026-12-18 接續狀態
+
+1. **#30 跨組文件已合併**。B 於 2026-12-18 將 [#30](https://github.com/AndyGodManofRed/doom_network/pull/30) 合併至 `main-dev@b623cbf`，含 `91dc658`（WAD 決議、啟動失敗分工、T16 案例、D 的兩處修正）與 `24d49ab`（DOOM II 系列檔名列為已知限制）。A 核准 `91dc658`，D 核准 `24d49ab`。C 未在 #30 留下最新版核准，B 以 #35 已回覆 WAD 問題為由合併。
+2. **WAD 決議（B，2026-12-17 決定；2026-12-18 補充）**。本階段 `--wad` 接受引擎認得的 7 個標準 IWAD 檔名，可放在其他目錄。Server 設定、握手 SHA-256 與 Room 實際載入須為同一檔。DOOM II 系列檔名會使引擎改載 `MAP01` 而不失敗，B 決定不另外限制，部署須用 DOOM 1 系列 IWAD，T16 以 `doom1.wad` 驗收。B 在 B04b b3 的 Server 端接線補上可讀性與標準檔名檢查，現行 `i_server.c` 只檢查可開啟。
+3. **#35（C 的 B04b b1）審查**。B 在 `64ef1e1` 核准移除回呼時機、`-iwad` 與 tick 計時；WSL 跑 `tests/b04b_smoke.sh` 通過，未跑 `SAN=1` 與其他回歸。交給 b2／b3 追蹤：MATCH_START 同一輪依當下 `PLAYING` slot 呼叫 `G_RoomStartMatch`、只帶 `-iwad` 不帶 `-file`、`-iwad` 缺路徑時報錯、`I_Error` 前先送 `FATAL 03 03`（否則以控制 EOF 備援）、記錄跳過的 tick 數並驗證 IPC 忙時 tick 不停。[B 的 Review](https://github.com/AndyGodManofRed/doom_network/pull/35#pullrequestreview-6396914447)
+4. **#36（D07）**。B 已於 2026-12-17 在 `9288d63` 改為 Approve，D 合併至 `main-dev@187e26f`。
+5. **B02 首批**。`b` 先快轉到 `187e26f` 開工，#30 合併後由另一工作階段再快轉到 `b623cbf`。[Issue #38](https://github.com/AndyGodManofRed/doom_network/issues/38) 公告任務與 Makefile 占用，C 尚未回覆。本機實作與驗證已完成，`b623cbf` 上回歸通過，尚未 commit。細節見 [B02 任務紀錄](tasks/B02.md)。
+
+### A07 建置盤點（待正式整合）
+
+以 b@1268760 的 Makefile 和 main-dev@127ab4b 的 A04／D06 smoke 為據。現有 all 建置 linux/linuxxdoom，lib 產出 linux/lib/libdnet.a。server 使用 i_svmain、i_server、i_server_startup，正式 Worker 與 Room 尚待接入。
+
+| 後續目標 | 已知來源與相依 | 驗收重點 |
+| --- | --- | --- |
+| loadgen | n_loadgen、n_lgstats、n_lgbot、n_lgproto_dnet，連結 libdnet.a、crypto、pthread、m；保留 LG_COMMIT | A 核對版本與統計，正式物件獨立於測試輸出 |
+| launcher | tools/run_1plus99.c，連結 libdnet.a、crypto、pthread | A 核對外部 DNET_RUN_ID、client_ready 和清理範圍 |
+| Server 的 headless 物件 | C01 smoke 用 OBJS 排除 i_video、i_sound，加入 i_headless 和 i_main。正式接線另需 d_room，預定使用 GNU89、DOOM_HEADLESS 和 linux/server/headless/ | i_main.c 和 i_svmain.c 都定義 main。B、C 接線前確認正式 Server 保留單一入口及 Room 初始化途徑，不能直接合併兩份來源表。驗無 DISPLAY 啟動與圖形 Client 乾淨重建 |
+
+### B07 故障注入設計（待 B04、B05、B06）
+
+| 注入與前置 | 核對結果 |
+| --- | --- |
+| T13 至少兩個 Worker 各有活躍玩家，終止其中一個；交換 SIGCHLD 和資料 EOF 次序、重複通知 | Master 回收一次，Room 移除對應 slot 與世界角色，保留其他 Worker 的 session、ACK 和遞增快照至少 30 秒 |
+| T20 終止 Room，分別重現 STOP 先到、資料 EOF 先到、控制失敗與 TCP 慢讀 | 可正常送達時核對 ROOM_FAILED；其餘路徑記錄 EOF，從 Master 確認故障到全部回收不超過 5 秒 |
+| STATS 首筆、遞增、下降、佇列忙和 Worker 退出 | 首筆建立基準，下降時記零差量並警告，忙時略過，離線後清除該基準 |
+
+每次以同版 run ID 對照 PID、worker_id、session、事件順序、waitpid 和收尾時間。A、D 提供玩家端紀錄，C 核對世界角色。本節只記錄測試設計。
+
 - 主責：B｜來源基準：`d32e8d5`｜規劃內容來源：`6b56141`
 - 2026-12-11 由 B 確認移入角色規劃目錄。既有技術決策沿用[決策紀錄](../../08_decisions_tasks.md)，路線圖的整體核准與各任務的實作核准另行確認。
+- 凍結前最小路線圖 v1 已由主責於 2026-12-11 確認。依序交付 [A01](tasks/A01.md)、A07 早期測試入口與 A02，A07 早期入口和 A02 個別核准。其他階段與完整路線圖另行審查。
 
 本規劃供角色 B 安排 Server 基礎、公開協定、共用函式庫、Logging、IPC 傳輸與建置整合。現階段的主要結論是先凍結可由 A、C、D 消費的介面，再完成多程序 Server；不要讓其他成員等待完整 Server 才開始開發。
 
@@ -363,7 +398,7 @@ static archive不會自動攜帶外部library；使用者必須以objects在前�
 <consumer objects> linux/lib/libdnet.a -lcrypto -pthread
 ```
 
-`-pthread`同時出現在需要logger的編譯與連結旗標。圖形Client另加入X11等專用library。headless Server的連結依賴須核對無X11。以`nm`檢查archive不含`room_*`、DOOM引擎或main符號。Server／loadgen／圖形Client風格的最小consumer各自連結與呼叫time、hash、sendq及codec，完整版本再跑logger基本路徑。
+`-pthread`同時出現在需要logger的編譯與連結旗標。D02a 的圖形 Client 網路執行緒也需要 `-pthread`，由 B 在 A07 的圖形 Client 編譯與連結設定中加入。圖形Client另加入X11等專用library。headless Server的連結依賴須核對無X11。以`nm`檢查archive不含`room_*`、DOOM引擎或main符號。Server／loadgen／圖形Client風格的最小consumer各自連結與呼叫time、hash、sendq及codec，完整版本再跑logger基本路徑。
 
 #### A07 Makefile 結構
 
@@ -516,6 +551,7 @@ B03第一個可review批次是可獨立編譯的`i_ipc.h`、固定IPC bytes及fa
 #define IPC_HEADER_SIZE        20u
 #define IPC_MAX_PAYLOAD_SIZE  65536u
 #define IPC_MAX_RECORD_SIZE   (IPC_HEADER_SIZE + IPC_MAX_PAYLOAD_SIZE)
+#define IPC_FLAG_CLOSE_AFTER_SEND  0x0001u
 
 typedef struct ipc_channel ipc_channel_t;
 
@@ -632,6 +668,7 @@ void ipc_channel_close(ipc_channel_t **channel);
 ##### seqpacket與queue規則
 
 - 每個record明確編碼20-byte header與body；先驗證加總overflow、65,536-byte payload上限、flags／reserved及type方向，不cast成native struct。
+- `reserved` 與未定義的 `flags` bit 必須為 0。只接受 `TO_CLIENT` 搭配完整公開 `ERROR` frame 設定 `IPC_FLAG_CLOSE_AFTER_SEND`。編碼及解碼皆驗證此限制。ERROR code 的選擇由 Room 負責。
 - `sendmsg`成功必須是完整record；`EINTR`重試，`EAGAIN`保留整則queued record，短send或`EMSGSIZE`視為transport／設定錯誤，不把剩餘內容當TCP續送。
 - `recvmsg`提供可容納65,556 bytes的buffer並檢查實際長度與`MSG_TRUNC`；header宣稱長度必須等於record實際長度。
 - queue同時受「最多256則」與決策門選定的byte cap約束，任一先到即`IPC_QUEUE_FULL`。byte cap固定計算每則完整encoded record長度（header加payload），message cap另限制queue node數量；allocator額外成本不冒充精確值，改以Linux RSS與queue峰值測量記錄。
@@ -641,6 +678,10 @@ void ipc_channel_close(ipc_channel_t **channel);
 ##### 路由與session／self patch
 
 Worker送`CLIENT_FRAME`與`CLIENT_GONE`時由本地slot填入worker／connection／generation。收到`TO_CLIENT`時先查三元組；找不到活slot或generation不符就丟棄並計數。B03指定連線回覆批次先驗證這條路徑，包含WELCOME、PING／PONG及INPUT／ACK。
+
+Room 決定以 `ROOM_FULL`、`WAD_MISMATCH`、`SESSION_MISMATCH` 或 `MATCH_IN_PROGRESS` 結束連線時，以原 route 送出 `TO_CLIENT`，放入完整公開 `ERROR` 並設 `IPC_FLAG_CLOSE_AFTER_SEND`。新連線在 COUNTDOWN／RUNNING 送 `HELLO` 時，Room 回 `MATCH_IN_PROGRESS`，維持既有房間狀態且不配置 session 或玩家名額。
+
+Worker 核對 route 後把 `ERROR` 排到 TCP sendq 尾端，進入 `CLOSING`。此後停止轉送該連線的新請求，也不再加入後續回覆或快照。既有待送 frame 保持原順序，短寫／`EAGAIN` 依原 offset 續送。從 `ERROR` 成功入列起使用 Worker 的固定、有界 monotonic 送出期限。可寫事件及部分送出都不延長期限。當 `ERROR` 的最後一個 byte 交給本機 TCP 後立即關閉，不等待 Client 的回覆。逾時、TCP sendq 滿或 socket 不可恢復的錯誤也走統一 close。Worker 依下方通知規則送 `CLIENT_GONE`，未配置 session 時填 0。B03 以可控制的時鐘及送出期限驗證此路徑，B05 將其納入 Worker 的期限管理。
 
 B／C待審的加入取消規則見`02_architecture_interfaces.md`。Worker要追蹤HELLO是否已成功排入該IPC channel，即使尚未取得session，也要在Client斷線、join reply逾時或WELCOME送不出去時清理。若HELLO已排入，`CLIENT_GONE`依同一channel FIFO跟在HELLO之後，已知session時填非0，未知時填0。可靠通知無法入列時關閉該Worker資料channel，由Room的EOF路徑清理。
 
@@ -656,6 +697,7 @@ Worker遇Room資料EOF立即停止accept與新業務，再走B06的有界控制�
 | B02 TCP／epoll | 逐byte、合包、多frame、EINTR／EAGAIN、半關閉、accept burst、slot重用、double event、sendq滿、公平預算、至少兩Worker接線 | 自動測試結果與每Worker接受／收送計數；不宣稱真Room結果 |
 | B03 codec／transport | 各type固定bytes、錯誤type／方向／flags／reserved／長度、最大record、`MSG_TRUNC`、EOF、`EMSGSIZE`、queue message／byte cap、snapshot替換、可靠訊息不丟 | golden bytes、Linux seqpacket spike、sanitizer與queue峰值 |
 | B03路由／fanout | 舊generation、未知connection、WELCOME綁定、兩Worker同時廣播、各Client session／self／last sequence、CRC重算、模板不被污染 | Client端以A02重新解碼每個frame並比對固定預期 |
+| B03 拒絕後關線 | 旗標的合法與非法固定 records。舊 generation 無法關閉新連線。短寫／EAGAIN 後仍依序送完 ERROR，sendq 滿、socket 錯誤或到期時關閉 | 正常路徑在 EOF 前解出完整 ERROR。各關線路徑至多送一次 CLIENT_GONE，加入前的 session 為 0。慢接收端的關閉不影響同 Worker 其他 Client |
 
 測試需在Linux執行；Windows只可做文件與純資料檢查，不能作為epoll、fork或`SOCK_SEQPACKET`通過證據。可用ASan／UBSan驗證單元與短期多程序測試，但fork failure injection、`/proc` FD核對及真socket buffer行為仍須保存實際Linux結果。
 
@@ -698,7 +740,7 @@ Room event loop同時等待四個Worker資料channel與自己的Master control c
 
 | 事件 | Room必做 | B審查重點 |
 | --- | --- | --- |
-| `CLIENT_FRAME` HELLO | 驗證route尚未綁定、公開session=0、WAD／狀態／容量；配置session與player後以同route回`TO_CLIENT` WELCOME | WELCOME前不在Worker自行配置session；route完全來自IPC header |
+| `CLIENT_FRAME` HELLO | 驗證route尚未綁定、公開session=0、WAD／狀態／容量。允許時配置 session 與 player，依原 route 回 `TO_CLIENT` WELCOME。要求拒絕並關閉時，依原 route 回帶 `IPC_FLAG_CLOSE_AFTER_SEND` 的 `TO_CLIENT` ERROR | Worker 依 IPC header 的 route 驗證，並負責實際送出及關閉。WELCOME 前不自行配置 session |
 | `CLIENT_FRAME` PING | 完成session／狀態驗證，原樣回PONG | 仍走Room端到端路徑，不由Worker短路；PONG保持request ID與8-byte值 |
 | `CLIENT_FRAME` READY／INPUT／LEAVE等 | decode Body、驗證session與phase，呼叫C的`room_on_*`／遊戲DTO，逐請求回ACK／ERROR | 一個合法request有明確回覆；Worker不合併帶request ID的INPUT |
 | `CLIENT_GONE` | 先比對完整route。session非0再比對session。session為0依加入取消契約清掉同route已占用的名額 | 包含尚未取得WELCOME的斷線。route不符、重複GONE或EOF不重複釋放 |
@@ -728,7 +770,7 @@ B04整合測試至少使用兩個Worker各一名Client，完成HELLO→WELCOME�
 | join回覆2秒 | HELLO成功enqueue至Room當下 | 收到同route WELCOME或ERROR後清除 | 關閉Client並記Room reply timeout；不得由Worker偽造WELCOME或業務ERROR |
 | 單一frame 3秒 | 該frame第一個byte被`recv`讀入的monotonic時間 | 取出完整frame後清除。依`NEED_MORE`與`buffered_bytes`判定半包。同一批完成舊frame又留下新半frame時，以該批接收時間起算新期限 | 後續零星bytes不延長，半frame到期則關閉Client |
 | 活動6秒 | HELLO成功後以最近一個admitted frame時間計算 | frame通過CRC、Body、direction、session／state及rate limiter才更新；錯誤或被限流frame不更新 | 送一次`CLIENT_GONE`並關閉；Client的6秒PONG判定仍由A／D實作 |
-| 一般request 2秒 | Client送出非零request ID | Client收到對應ACK／ERROR | A／D擁有request table與本機timeout；Worker保持request ID並量測Room回覆，不自行偽造業務結果 |
+| Client 請求期限（按 opcode 待定） | B 提出各訊息的起算點 | A／C／D 核對回覆配對及晚到 ACK | 現行 v1 一般請求為 2 秒。A／D 管理 Client 計時，Worker 保持 request ID 並量測 Room 回覆，不自行偽造業務結果 |
 
 公平預算耗盡且decoder仍存有待處理資料時，把該連線排到下一輪可執行工作，先處理同一recv批次的完框或半包判定，再等待新的`EPOLLIN`。PING每2秒由Client產生並經Room回PONG。IPC high-water暫停`EPOLLIN`時仍檢查絕對deadline，關閉時若有本地背壓則記錄為診斷原因。
 
@@ -745,7 +787,7 @@ B04整合測試至少使用兩個Worker各一名Client，完成HELLO→WELCOME�
 
 皆在通過外層驗證後、送往Room前檢查。除INPUT以固定容量的時間戳記錄維持滾動上限外，其餘採token bucket。同一frame只計一次拒絕；以既有request ID進行有界錯誤回覆。Worker仍受B02每輪read byte預算約束。附加門檻均屬待審工程預設，既有70筆上限沿用protocol v1。
 
-HELLO、READY與LEAVE仍由狀態機限制次數，不因總bucket有token就允許重複。每連線最多每秒送一則`RATE_LIMIT` ERROR，避免錯誤放大；其餘超額只計數。任意10秒窗口累積20次限流拒絕就關閉連線。正常35 Hz INPUT、2秒PING及短暫排程burst必須通過A／D測試後才能凍結這些數值。
+HELLO、READY與LEAVE仍由狀態機限制次數，不因總bucket有token就允許重複。每連線最多每秒送一則`RATE_LIMIT` ERROR，避免錯誤放大；其餘超額只計數。任意10秒窗口累積20次限流拒絕就關閉連線。門檻定稿前分別驗證正常35 Hz負載與卡頓尖峰，分工和對端見[跨組驗收](cross_team_integration.md#b05每條連線的流量與等待時間abcd)。
 
 ##### 背壓矩陣
 
@@ -821,7 +863,7 @@ B04由C主責且須由C完成原碼導讀；B只對IPC／Worker review結果負�
 ```text
 A01 -> A07早期測試骨架 -> A02通過protocol測試 -> A03最小庫 -> A07假Server -> A04／D02早期互通
 A01 -> B03早期IPC標頭／固定測資 -> C03／B04 adapter的固定DTO測試
-B01 socketpair規則 + B03早期IPC標頭 -> B03 IPC transport
+B01 socketpair規則 + B03早期IPC標頭 -> B03 IPC transport（首批正式 socket 驗收）
 B01 + B03 IPC transport + A02 + A03 sendq -> B02連線與事件迴圈
 B02連線與事件迴圈 -> B03指定連線回覆 -> B02假Room驗收 -> B03廣播扇出
 B02 + B03 + A03(time／sendq) -> B05早期timeout／背壓
@@ -841,7 +883,7 @@ A／D先走公開協定、最小共用庫與假Server。C同步取得B03早期IP
 2. Master與各子程序的獨立控制通道要採用何種READY／FATAL／STOP record與啟動逾時。B提出、C確認Room接入後同步架構文件。
 3. IPC除256則外的每方向byte cap。B先驗證65,556-byte seqpacket record與實際RSS，C確認Room可接受的背壓語意後定案。
 4. B04在IPC EOF／queue full時採單Client、單Worker或整場隔離的矩陣。C確認session／Room loop，B確認transport，可靠record不得靜默丟棄。
-5. B05的per-connection限流數值及2秒request timeout主責。B提出，A／D以正常Client流量review，C確認Room負載；未通過前只算工程預設。
+5. B05 依訊息用途定義期限。B 提出計時起點、回覆配對、晚到 ACK 與逾時動作，由 A／D 核對 Client 行為、C 核對 Room 負載。限流數字用正常尖峰驗證。
 6. B06的SERVER_SHUTDOWN reason、絕對排空期限映射成`grace_ms`的方式、重複signal與exit status。B提出，A／C／D review後同步公開enum／黃金測資。
 7. B07的1秒STATS sample、counter reset／下降及SIGCHLD與IPC EOF重複通知語意。B與C共同確認後凍結。
 8. 實名owner、reviewer、共同Linux環境與每日可投入時間仍須回填，否則日期只能視為目標而非承諾。

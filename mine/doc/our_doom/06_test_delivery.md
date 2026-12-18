@@ -9,19 +9,19 @@
 | T01 | 協定黃金測資與 CRC | 固定bytes可跨模組一致解碼，CRC標準測值正確；A／D使用B交付的同一codec | B，A／D交叉驗證 |
 | T02 | TCP 分片／合包／短寫 | 逐 byte、任意切分、多包合讀、EAGAIN／EINTR、部分 send 均不遺失或重複 frame | A、B |
 | T03 | 格式與外層容量 | 65,536-byte合成frame通過外層後由Body decoder拒絕，65,537在Header階段拒絕；另驗證截斷、錯誤CRC／version／opcode／session與越界pose_frame | A、B |
-| T04 | 多程序與 IPC | 6個服務PID，至少兩個Worker真正處理玩家。延遲WELCOME並先斷線或逾時後，名額回收且新generation可用。加入、PING、輸入、快照經真Room，IPC高負載時記錄tick遲到及恢復情形 | B、C |
+| T04 | 多程序與 IPC | 6個服務PID，至少兩個Worker真正處理玩家。延遲WELCOME並先斷線或逾時後，名額回收且新generation可用。加入、PING、輸入、快照經真Room，IPC高負載時記錄tick遲到、補跑次數、恢復及其他Worker進度；以accept_tick對照INPUT受理時間，用快照的last_processed_seq／self_last_processed_seq及位置核對實際套用 | B、C |
 | T05 | 房間狀態機 | expected可設2／10／100；READY 即時 ACK；未滿不開戰，倒數離線取消 | C |
 | T06 | 100模擬玩家同步加入 | 100條獨立 TCP，同步 HELLO，100個不同 session／player；記錄實際發送窗口 | A |
-| T07 | 第101人與進行中加入 | LOBBY滿員回 ROOM_FULL；RUNNING回 MATCH_IN_PROGRESS，不影響既有玩家 | A、C |
+| T07 | 第 101 人與倒數／進行中加入 | 正常可寫時，Client 在 EOF 前解出完整 ERROR。LOBBY 滿員回 ROOM_FULL，COUNTDOWN／RUNNING 回 MATCH_IN_PROGRESS。拒絕只影響新連線，既有玩家照常 | A、C，B 驗 Worker 關線 |
 | T08 | 兩人射擊正確性 | 移動合法、牆擋子彈、射速限制、扣血、死亡、3秒安全重生與擊殺更新 | C |
 | T09 | 圖形與模擬互射 | 人能殺bot，bot能殺人，事件／快照／HUD一致；無本地第二次傷害 | C、D |
 | T10 | 1＋99持續負載 | 同房100 session，雙向資料持續，無崩潰與無界記憶體增長 | 全員 |
 | T11 | 慢接收端與背壓 | 慢讀只隔離該Client，同Worker的正常Client仍前進。Worker→Room在高低水位暫停／恢復，有送出進展時維持排空，兩個IPC方向另驗證2秒無任何完整record送出才觸發無進展隔離，可靠record滿仍立即處理 | B |
-| T12 | 心跳／HELLO／半包／限流 | accept後3秒未HELLO、首byte後3秒未完成frame、6秒無admitted frame均移除。已完成舊frame同批接新半包時重新起算。分別驗證INPUT的70筆上限、總frame／總byte限額及A／D正常流量 | B，A／D驗證正常流量 |
+| T12 | 心跳／HELLO／半包／限流 | accept後3秒未HELLO、首byte後3秒未完成frame、6秒無admitted frame均移除。已完成舊frame同批接新半包時重新起算。分別驗證INPUT的70筆上限、總frame／總byte限額。A 量 100 bot 正常 35 Hz 負載。卡頓尖峰獨立驗收：D 的替身案例只查 Client 送出端的合併與節流；Worker 到達端尖峰、TCP 積壓後集中交付、限流、恢復及其他連線進度由 B 的正式 Worker 案例驗證。窗口與門檻待 B05 定稿，並考慮 TCP 積壓使正常 Client 在到達端超過 70 筆。缺 PONG 判失聯另驗大廳等待期間（D 目前只在遊戲中測過） | B、A、D，C 提供真 Room tick 資料 |
 | T13 | Worker異常結束 | SIGKILL一個有ACTIVE玩家的Worker；Master回收、Room只清其session，其餘Worker玩家至少30秒持續收到ACK／遞增snapshot；無幽靈玩家／舊generation誤路由 | B、C |
 | T14 | SIGINT／SIGTERM安全關閉 | 從Master接受首次關閉請求起算，單次／重複signal、child忽略STOP、logger阻塞皆在總5秒內走完清理及必要升級。無zombie或殘留FD，同Port可再啟動，exit status符合原因 | B |
 | T15 | 原引擎不同target | Server使用修改後的原模擬且無DISPLAY可運作、不連X11；原linuxxdoom可開畫面並以-connect連線，沒有另一套遊戲引擎 | C、D |
-| T16 | 同版資源與幾何 | 使用同一已驗證commit；WAD不一致被拒絕；Server與圖形Client的固定map摘要完全一致，無穿門／錯誤遮擋 | C、D |
+| T16 | 同版資源與幾何 | 使用同一已驗證commit；WAD不一致被拒絕；同目錄放有多份WAD時，驗證Room載入--wad指定檔案且握手SHA-256對應同一檔案；非標準IWAD檔名、不存在或不可讀、內容無效的WAD使Server啟動失敗且無殘留程序；Server與圖形Client的固定map摘要完全一致，無穿門／錯誤遮擋。案例見下方說明 | C、D，B負責Server啟動失敗案例 |
 | T17 | 舊單機回歸 | 舊建置方式通過，原單機可啟動；已知舊問題明確註記 | C、D |
 | T18 | 個人程式碼理解 | 四人各自在實際原碼中追主流程、解釋結構與資源／異常處理、重現測試並接受另一人問答；記錄未解缺口 | 全員 |
 | T19 | Logging | 共用API、合法JSONL、欄位關聯、fork後初始化、每程序獨立檔案、100pthread安全、抽樣／溢位／輪替／寫入失敗與截止關閉；依Logging文件驗收 | B主責，共同驗證各模組接入 |
@@ -34,6 +34,19 @@ Logging測試見 [詳細規格](11_logging.md)。測試使用可控制的滿佇�
 CRC 只偵測傳輸／封裝錯誤，不證明對抗攻擊者。測試程序可產生故意錯誤的 CRC，但不能把測試結果描述成已完成加密或安全認證。
 
 T16採固定展示版本方案，不增加網路geometry digest。C提供共同的地圖摘要定義或helper，Server headless與D的圖形Client在載入同一episode／map並套用固定規則後，各自輸出map ID、vertices／linedefs／sectors數量、固定門狀態及停用的switch／lift／exit／傷害地板等決定性資料。兩份摘要必須完全一致；不一致時測試失敗並停止採用該build。證據同時記錄commit、WAD SHA-256、map與設定。這是整合驗證，不宣稱握手能自動偵測任意不同版本Client。
+
+T16的WAD案例依[#30 WAD決議](plans/B/cross_team_integration.md)：本階段`--wad`只接受引擎認得的標準IWAD檔名，可放在其他目錄，Server設定、握手SHA-256與Room實際載入須為同一檔。正式證據使用真`doom-server`，C在B04b b1的程序內測試只作為前期證據。
+
+| 案例 | 預期結果 | 主責 |
+| --- | --- | --- |
+| a．Server目錄同時有`doom1.wad`與另一份WAD，`--wad`指定`doom1.wad` | Room以`-iwad`載入指定檔並READY，Room的SHA-256與`sha256sum`相同；使用同檔的Client收到WELCOME | C，B協助啟動 |
+| b．Client載入另一份WAD | 收到`WAD_MISMATCH`後連線關閉，其他玩家不受影響 | D觀察Client，C確認Room |
+| c．`--wad`為非標準檔名、不存在或不可讀 | Server在fork前停止：印出欄位與原因、非0退出、無`B01_READY`、無殘留程序、port可重用 | B |
+| d．標準檔名但內容無效 | Room初始化失敗，以FATAL或控制EOF進入同一回收路徑，3秒內完成且無`B01_READY` | C、B |
+| e．DOOM II系列標準檔名（`doom2.wad`、`plutonia.wad`、`tnt.wad`、`doom2f.wad`） | 已知限制，不列入通過條件：引擎依檔名設`gamemode = commercial`，改載`MAP01`而不會失敗。本階段部署須使用DOOM 1系列IWAD，T16以`doom1.wad`驗收 | C記錄，B在部署說明註明 |
+| f．固定map摘要 | Server與圖形Client的MAPSUMMARY完全一致 | C、D |
+
+圖形Client沿用D現有的選檔流程：launcher將`DOOMWADDIR`設為`--wad`所在目錄，Client依舊引擎檔名優先順序選檔，以實際載入檔案計算SHA-256。該目錄中優先順序最高的IWAD須為目標WAD，否則會被`WAD_MISMATCH`拒絕。
 
 ## 壓測流程
 
@@ -140,3 +153,7 @@ DISPLAY=:3 ./linuxdoom-1.10/linux/linuxxdoom -connect SERVER_IP -port 55029 -3
 9. Logging證據：B／C／D／A同一run的事件檔、欄位與filter設定、logger統計、跨程序關聯範例、故障與關閉測試。明確標註JSONL僅為本機日誌，不是替換網路二進位協定。
 
 每次執行輸出放 `artifacts/<run-id>`，不要提交大量原始dump。挑選去除個資且尺寸適當的證據到 `mine/doc/our_doom/evidence`，報告連回對應commit、命令與結果。截圖必須來自真實執行，不以mockup代替runtime證據。
+
+## #30 聯測證據與展示門檻
+
+先以同一 commit、WAD、E1M1 和 DNET_RUN_ID 驗證兩人跨 Worker，再做 10／50／100 人和 1＋99。記錄對端是替身還是真 Room。正式現場聯機須完整通過 1 個圖形 Client＋99 個 bot 的同房驗收，包括 100 個不同 session、開始遊戲、輸入與快照、雙向射擊和圖形結果。未通過時於報告列出已驗證成果與缺口。[跨組聯測](plans/B/cross_team_integration.md)

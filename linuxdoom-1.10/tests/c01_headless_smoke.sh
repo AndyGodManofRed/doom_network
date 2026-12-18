@@ -31,12 +31,20 @@ cd "$DOOMDIR" || exit 1
 mkdir -p "$OUT"
 rm -f "$OUT/c01_build.log"
 
+# i_net.c calls the shared libdnet (since PR #19), so build it first.
+DNET_LIB="$DOOMDIR/linux/lib/libdnet.a"
+echo "== build libdnet.a (make lib)"
+make -s lib >>"$OUT/c01_build.log" 2>&1 && [ -f "$DNET_LIB" ] \
+    || { echo "make lib failed (see $OUT/c01_build.log)"; exit 1; }
+
 # Source list = the original Makefile OBJS (plus i_main, which the
 # Makefile links separately), with the X11 video and the sound device
 # code replaced by i_headless.c.
 srcs=$(sed -n 's/^[[:space:]]*\$(O)\/\([a-z0-9_]*\)\.o.*/\1/p' Makefile \
        | grep -vx -e i_video -e i_sound)
 srcs="$srcs i_main i_headless"
+# d_room: the Room logic that d_main.c's C05 test hook calls
+srcs="$srcs d_room"
 
 echo "== build headless objects into linux/server"
 objs=""
@@ -45,7 +53,8 @@ for s in $srcs; do
         || { echo "compile failed: $s.c (see $OUT/c01_build.log)"; exit 1; }
     objs="$objs $OUT/$s.o"
 done
-gcc -o "$BIN" $objs -lm 2>>"$OUT/c01_build.log" \
+# objects first, then the archive and the libraries it needs
+gcc -o "$BIN" $objs "$DNET_LIB" -lm -lcrypto -pthread 2>>"$OUT/c01_build.log" \
     || { echo "link failed (see $OUT/c01_build.log)"; exit 1; }
 echo "built $BIN"
 
