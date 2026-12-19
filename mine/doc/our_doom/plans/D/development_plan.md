@@ -3,7 +3,7 @@
 - 角色主責：D（圖形 Client）。架構核准人：團隊尚未指定。
 - 版本與狀態：v1，已核准。凍結前臨時版（最小 L2），適用至 2026-12-13 功能凍結；凍結前須補成完整 L2 並重新核准。
 - 核准：角色 D 主責於 2026-12-11 在任務對話中核准本版內容，並指示以「已由角色 D 負責人核准」記錄。非作者審查尚未進行。
-- 來源基準：`main-dev@08cdc74`（合併進 `d` 後的 `d@5851343`）。任務狀態以[任務板](../../08_decisions_tasks.md)為準，查證日期 2026-12-11。
+- 來源基準：`main-dev@291241c`（合併進 `d` 後的 `d@5851343`）。任務狀態以[任務板](../../08_decisions_tasks.md)為準，查證日期 2026-12-11。
 
 ## 目標與責任邊界
 
@@ -35,6 +35,13 @@
 - D03 已合併（PR #25，2026-12-16 進 `main-dev`）：已實作並本機驗證（延後 READY、`client_ready` 就緒行、相機、大廳與倒數顯示），對象是 D 的替身、A07 假 Server 與 A 的啟動器加一個 bot；真 Room（B04）尚不存在。細節見 [D03](tasks/D03.md)。
 - D04 已實作並本機驗證，PR #25 合併後帶回 `d`（基準 `main-dev@c9cad7c`，2026-12-17）、解除 TSan 限制後重跑通過，送 PR 審查；對象只有 D 的替身，真 Room（C08、B04）尚不存在。細節見 [D04](tasks/D04.md)。
 
+進度更新（2026-12-18，對照遠端 `main-dev@7c94fcd` 與 `d@187e26f`；上面紀錄保留不改）：
+
+- D04（PR #28）、D05（PR #34，含 `MAXVISSPRITES=512`、溢出計數、FPS 量測與 TCP 固定規則載入）、D07 第一段（PR #36，主／網路執行緒共用 `n_log` JSONL、選單 Quit 完整收尾、啟動行去路徑化）皆已合併進 `main-dev`。
+- A 的 PR #39（D06 launcher 設定 `DNET_LOG_ROOT` 使 launcher／loadgen／Client 日誌同目錄）已由 D 審查 Approve 並合併進 `main-dev`。
+- 已知未解問題：GitHub Issue #37（`f_wipe.c:190-196` `wipe_doMelt` 在 WSL2／Xephyr 偶發卡住導致 timeout）仍為 OPEN。
+- 尚未完成項目：D07 後段（實機畫面截圖與圖形使用文件、待 B02／B04b 接通後的真 Room T09／T10／T16／T19 跨程序日誌關聯、各人成果統整）與 D01–D05／D07 主責程式碼導讀驗收（草稿已建於 [D.md](../../member_notes/D.md)）。
+
 待驗證假設：
 
 - B 的最小庫與假 Server 的交付日未知。
@@ -57,9 +64,9 @@
 | D02 階段 a | 網路執行緒與有界佇列骨架 | D01 | `i_netq.h`、`i_net.*`、`d_net.c` | T17；D02 驗收的執行緒部分 | [D02](tasks/D02.md) |
 | D02 階段 b | 真實 TCP 與 codec 串接。進度（2026-12-14）：plan v1 已核准並實作（`d@4e21539`，本機、未推送）；本機替身驗收完成；已對 PR #18 的 A07 假 Server 實測互通；待推送、審查與導讀 | 階段 a；B 的 A03 最小庫（已合併）、A07 假 Server（PR #18，未合併）、Makefile `-pthread`（已合併） | `i_net.*`、`d_net.c`、`tests/d02_tcp_*` | T02 的 Client 用法、T12 正常流量 | [D02](tasks/D02.md) 的「D02b 修訂版」 |
 | D03 | WELCOME／READY／START、相機、INPUT、`-connect`。進度（2026-12-16）：已合併（PR #25，2026-12-16 進 `main-dev`），含第 1 輪審查修復（READY 送出與 READY_ACK 分段計時，`d32bc34`）；替身、A07 假 Server 與啟動器驗證完成；真 Room、畫面 HUD 目視與導讀未完成 | D02（已合併）；C 的 B04（未交付） | `i_net.*`、`d_net.c`、`tests/d02_tcp_stub.c`、`tests/d03_smoke.sh` | T15、T16（T16 的地圖摘要等 C02） | [D03](tasks/D03.md) |
-| D04 | 真快照套用、玩家增減、life_id、姿態、HUD、手槍。進度（2026-12-17）：已實作（玩家動態新增與隱藏重用、`life_id` 重設、任意 `player_id` 相機、COMBAT_EVENT 佇列與戰鬥 HUD），帶回 `d`（基準 `main-dev@c9cad7c`）、解除 TSan 限制後重跑通過，送 PR 審查。只對替身驗證；真 Room、畫面目視與導讀未完成 | D03（PR #25 已合併）；C 的 C08（未交付）、C04（已合併）；B04（未交付） | `i_net.*`、`i_netq.h`、`d_net.c`、`tests/d02_tcp_stub.c`、`tests/d04_smoke.sh`（沒有改 `r_*` 與 HUD 檔案） | T09、T16 | [D04](tasks/D04.md) |
-| D05 | 顯示上限、屍體清理、百人視角、FPS | D04；C 的 C07 | `r_*`、`i_video.c` | T10 的圖形指標 | 待建立 |
-| D07 | 圖形文件與截圖、`client_ready` 與失聯 log、與 A 啟動器對接 | A 的 D06、A06；B 的 B06、A03 logger | D 端 Logging、文件 | T19 的 D 端、T18 | 待建立 |
+| D04 | 真快照套用、玩家增減、life_id、姿態、HUD、手槍。進度（2026-12-18）：已由 PR #28 合併進 `main-dev`（含未來命紅閃延後修正）；替身與 TSan 驗證完成；真 Room、畫面目視與導讀未完成 | D03（PR #25 已合併）；C 的 C08（PR #31 已合併）、C04（PR #12 已合併）；B04（進行中） | `i_net.*`、`i_netq.h`、`d_net.c`、`tests/d02_tcp_stub.c`、`tests/d04_smoke.sh`（沒有改 `r_*` 與 HUD 檔案） | T09、T16 | [D04](tasks/D04.md) |
+| D05 | 顯示上限、屍體清理、百人視角、FPS。進度（2026-12-18）：已由 PR #34 合併進 `main-dev`（`MAXVISSPRITES=512`、溢出計數、FPS 量測、TCP 固定規則載入）；替身與 TSan 驗證完成；真 Room 真實站位重測、截圖與導讀未完成 | D04（PR #28 已合併）；C 的 C02（PR #27 已合併）、C07（PR #31 已合併） | `r_things.h`、`r_things.c`、`d_net.c`、`tests/d02_tcp_stub.c`、`tests/d05_smoke.sh` | T10 的圖形指標 | [D05](tasks/D05.md) |
+| D07 | 圖形文件與截圖、`client_ready` 與失聯 log、與 A 啟動器對接。進度（2026-12-18）：第一段 `n_log` 接入已由 PR #36 合併進 `main-dev`（`187e26f`），並已配合 A 的 PR #39 確認 `DNET_LOG_ROOT`；後段截圖、真 Room 跨檔日誌關聯、成果統整與導讀未完成 | A 的 D06（PR #39 已合併）、A06；B 的 B06（TODO）、A03 logger（已合併） | `i_net.h`、`i_net.c`、`d_net.c`、`tests/d07_nlog_smoke.sh`、`tests/d07_xkey.c`、`tests/d07_stall.c`、文件 | T19 的 D 端、T18 | [D07](tasks/D07.md) |
 
 跨角色阻塞點：
 
